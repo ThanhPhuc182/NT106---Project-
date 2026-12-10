@@ -5,9 +5,9 @@
     <Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
     <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
     <ProjectGuid>{4E9FEF9A-DDBF-418C-9449-0ACD041FFD11}</ProjectGuid>
-    <OutputType>Exe</OutputType>
+    <OutputType>WinExe</OutputType>
     <RootNamespace>PharmacyServer</RootNamespace>
-    <AssemblyName>PharmacyServer</AssemblyName>
+    <AssemblyName>Pharmacy.Server</AssemblyName>
     <TargetFrameworkVersion>v4.7.2</TargetFrameworkVersion>
     <FileAlignment>512</FileAlignment>
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
@@ -55,9 +55,7 @@
   <ItemGroup>
     <Compile Include="BLL\EmailHelper.cs" />
     <Compile Include="BLL\SecurityHelper.cs" />
-    <Compile Include="BLL\UserBLL.cs" />
     <Compile Include="ClientSession.cs" />
-    <Compile Include="DAL\DbConnection.cs" />
     <Compile Include="DAL\UserDAL.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
@@ -91,6 +89,15 @@
       <Project>{c06d4d5f-9b2b-48c2-be05-f0b6b36a267f}</Project>
       <Name>SharedModels</Name>
     </ProjectReference>
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="DAL\SqliteStore.cs" />
+    <Compile Include="BLL\PharmacyService.cs" />
+    <Compile Include="BLL\Inventory.cs" />
+    <Compile Include="BLL\Sales.cs" />
+    <Compile Include="BLL\Workflows.cs" />
+    <Compile Include="MonitorForm.cs" />
+    <Compile Include="..\Ui\Theme.cs" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>

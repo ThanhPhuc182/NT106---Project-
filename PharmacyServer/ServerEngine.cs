@@ -1,178 +1,373 @@
-﻿using System;
-using System.Collections.Generic;   
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
-using PharmacyServer.BLL;
-using Newtonsoft.Json.Linq;
-using System.Collections.Concurrent;
-using System.Net.Sockets;
-using System.Net;
-using SharedModels;
-using System.Data.Common;
-using System.Diagnostics.Eventing.Reader;
 using Newtonsoft.Json;
-using System.Web;
+using Newtonsoft.Json.Linq;
+using PharmacyServer.BLL;
+using SharedModels;
+using System;
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
+using System.Threading;
+using System.Threading.Tasks;
+
 namespace PharmacyServer
 {
-    public class ServerEngine
+    public sealed class ServerEngine
     {
-        private TcpListener Tcplistener;
-        private readonly ConcurrentDictionary<string, ClientSession> session = new ConcurrentDictionary<string, ClientSession>();
-        private readonly UserBLL userBLL = new UserBLL();
-        private bool isRunning;
+        private readonly ConcurrentDictionary<string, ClientSession> sessions = new ConcurrentDictionary<string, ClientSession>();
+        private readonly ConcurrentDictionary<string, CartSubscription> displays = new ConcurrentDictionary<string, CartSubscription>(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, Task> workers = new ConcurrentDictionary<string, Task>();
+        private readonly object identity = new object();
+        private TcpListener listener;
+        private PharmacyService service;
+        private CancellationTokenSource stopping;
+        private Task accepting;
+        private Task alerts;
+        private X509Certificate2 certificate;
 
-        public void Start(int port = 8888)
+        public event Action<string> Log;
+        public bool Running => listener != null;
+        public TimeSpan AlertInterval { get; set; } = TimeSpan.FromSeconds(30);
+        public string DatabasePath { get; set; } = Environment.GetEnvironmentVariable("PHARMACY_DB") ??
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Pharmacy", "pharmacy.db");
+
+        public void Start(int port, string initialPassword, IPAddress address = null)
         {
-            userBLL.EnsureAdmin();
-            Tcplistener = new TcpListener(IPAddress.Any, port);
-            Tcplistener.Start();
-            isRunning = true;
-
-            Console.WriteLine($"[SERVER] Đang chay tại cổng {port}");
-            Task.Run(() => AcceptTcpClient());
+            if (Running) throw new InvalidOperationException("Server đang chạy.");
+            var next = new TcpListener(address ?? IPAddress.Loopback, port);
+            try
+            {
+                string certificatePath = Environment.GetEnvironmentVariable("PHARMACY_TLS_PFX");
+                if (!string.IsNullOrWhiteSpace(certificatePath))
+                    certificate = new X509Certificate2(certificatePath, Environment.GetEnvironmentVariable("PHARMACY_TLS_PASSWORD"));
+                next.Start();
+                service = new PharmacyService(DatabasePath, initialPassword);
+                stopping = new CancellationTokenSource();
+                listener = next;
+                accepting = AcceptAsync(next, stopping.Token);
+                alerts = AlertLoopAsync(stopping.Token);
+                WriteLog("TCP " + next.LocalEndpoint + (certificate == null ? "" : " • TLS"));
+            }
+            catch { next.Stop(); certificate?.Dispose(); certificate = null; throw; }
         }
 
-        private async Task AcceptTcpClient()
+        public async Task StopAsync()
         {
-            while (isRunning)
-            {
-                try
-                {
-                    TcpClient rawClient = await Tcplistener.AcceptTcpClientAsync();
-                    var _session = new ClientSession(rawClient);
-                    session[_session.SessionId] = _session;
+            if (!Running) return;
+            stopping.Cancel();
+            listener.Stop();
+            foreach (var session in sessions.Values) session.TcpClient.Close();
+            await accepting.ConfigureAwait(false);
+            foreach (var session in sessions.Values) session.TcpClient.Close();
+            await Task.WhenAll(workers.Values).ConfigureAwait(false);
+            await alerts.ConfigureAwait(false);
+            service.Dispose();
+            certificate?.Dispose();
+            certificate = null;
+            stopping.Dispose();
+            displays.Clear();
+            listener = null;
+            WriteLog("Server đã dừng.");
+        }
 
-                    Console.WriteLine($"[+] Client kết nối: {rawClient.Client.RemoteEndPoint}) (ID: {_session.SessionId} | Tổng: {session.Count}");
-                    _= Task.Run(() => HandleClientLoopAsync(_session));
-                }
-                catch
+        public JArray Online() => new JArray(sessions.Values.Select(s => new JObject
+        {
+            ["Id"] = s.SessionId, ["Endpoint"] = s.Endpoint, ["Username"] = s.Username, ["Role"] = s.Role,
+            ["Display"] = s.DisplayMode, ["Counter"] = s.Counter
+        }));
+
+        public Task KickLocalAsync(string id) => KickAsync(id, null);
+
+        private async Task AcceptAsync(TcpListener source, CancellationToken stop)
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                TcpClient tcp;
+                try { tcp = await source.AcceptTcpClientAsync().ConfigureAwait(false); }
+                catch (Exception ex) when (ex is SocketException || ex is ObjectDisposedException)
                 {
+                    if (!stop.IsCancellationRequested) WriteLog("Lỗi lắng nghe: " + ex.Message);
                     break;
                 }
+                if (sessions.Count >= 200 || stop.IsCancellationRequested) { tcp.Close(); continue; }
+                var session = new ClientSession(tcp);
+                sessions[session.SessionId] = session;
+                WriteLog("+ " + session.Endpoint);
+                var worker = Task.Run(() => HandleAsync(session, stop));
+                workers[session.SessionId] = worker;
+                _ = worker.ContinueWith(t => workers.TryRemove(session.SessionId, out _), TaskScheduler.Default);
             }
         }
 
-        private async Task HandleClientLoopAsync(ClientSession _session)
+        private async Task HandleAsync(ClientSession session, CancellationToken stop)
         {
             try
             {
-                while(isRunning && _session.TcpClient.Connected)
+                if (certificate != null)
                 {
-                    Packet req = await TcpFraming.ReceivePacketAsync(_session.Stream);
-                    if (req == null) break;
-
-                    await RoutePacketAsync(_session, req);
-                }
-            }
-            catch(Exception e)
-            {
-                Console.WriteLine($"[!] Lỗi session {_session.SessionId}: {e.Message}");
-            }
-            finally
-            {
-                session.TryRemove(_session.SessionId, out _);
-                _session.TcpClient.Close();
-                Console.WriteLine($"[-] Ngắt kết nối: {_session.Username} (ID: {_session.SessionId}) | Còn lại: {session.Count}");
-            }
-        }
-
-        private async Task RoutePacketAsync(ClientSession _session, Packet req)
-        {
-            Console.WriteLine($"[REQ] Từ [{_session.Username}] -> Action: {req.Action}");
-            JObject data = String.IsNullOrEmpty(req.Data) ? new JObject() : JObject.Parse(req.Data);
-
-            switch (req.Action)
-            {
-                case "LOGIN":
-                    AuthResult loginResult = userBLL.Login((string)data["Username"], (string)data["Password"]);
-                    if (loginResult.Success)
+                    var tls = new SslStream(session.Stream, false);
+                    session.Stream = tls;
+                    var handshake = tls.AuthenticateAsServerAsync(certificate, false, SslProtocols.Tls12, false);
+                    if (await Task.WhenAny(handshake, Task.Delay(10000, stop)).ConfigureAwait(false) != handshake)
                     {
-                        _session.Username = loginResult.User.Username;
-                        _session.Role = loginResult.User.Role;
+                        session.TcpClient.Close();
+                        try { await handshake.ConfigureAwait(false); } catch (Exception) { }
+                        return;
                     }
-
-                    await SendToClientAsync(_session, new Packet
-                    {
-                        RequestId = req.RequestId,
-                        Action = "LOGIN_RES",
-                        Success = loginResult.Success,
-                        Message = loginResult.Message,
-                        Data = loginResult.Success ? JsonConvert.SerializeObject(loginResult.User) : null
-                    });
-                    break;
-                case "REGISTER":
-                    AuthResult registerResult = userBLL.Register(
-                        (string)data["Username"], (string)data["Email"],
-                        (string)data["Password"], (string)data["ConfirmPassword"]);
-                    await SendToClientAsync(_session, new Packet
-                    {
-                        RequestId = req.RequestId,
-                        Action = "REGISTER_RES",
-                        Success = registerResult.Success,
-                        Message = registerResult.Message,
-                    });
-                    break;
-                case "FORGOT_PASS":
-                    AuthResult forgotResult = userBLL.SendForgotPasswordOtp((string)data["Email"]);
-                    await SendToClientAsync(_session, new Packet
-                    {
-                        RequestId = req.RequestId,
-                        Action = "FORGOT_PASS_RES",
-                        Success = forgotResult.Success,
-                        Message = forgotResult.Message,
-                    });
-                    break;
-                case "VERIFY_OTP":
-                    AuthResult optResult = userBLL.VerifyOTP((string)data["Email"], (string)data["Otp"]);
-                    await SendToClientAsync(_session, new Packet
-                    {
-                        RequestId = req.RequestId,
-                        Action = "VERIFY_OTP_RES",
-                        Success = optResult.Success,
-                        Message = optResult.Message,
-                    });
-                    break;
-                case "RESET_PASS":
-                    AuthResult resetResult = userBLL.ResetPassword((string)data["Email"], (string)data["NewPassword"], (string)data["ConfirmPassword"]);
-                    await SendToClientAsync(_session, new Packet
-                    {
-                        RequestId = req.RequestId,
-                        Action = "RESET_PASS_RES",
-                        Success = resetResult.Success,
-                        Message= resetResult.Message,
-                    });
-                    break;
-                case "SYNC":
-                    await BroadcastAsync(req, _session.SessionId);
-                    break;
-            }
-        }
-
-        private async Task SendToClientAsync(ClientSession _session, Packet packet)
-        {
-            await _session.WriteLock.WaitAsync();
-
-            try
-            {
-                if (_session.TcpClient.Connected)
-                {
-                    await TcpFraming.SendPacketAsync(_session.Stream, packet);
+                    await handshake.ConfigureAwait(false);
                 }
+                while (!stop.IsCancellationRequested)
+                {
+                    var packet = await TcpFraming.ReceivePacketAsync(session.Stream).ConfigureAwait(false);
+                    if (packet == null) break;
+                    WriteLog("← " + session.Endpoint + " " + session.Username + " " + (packet.Action ?? "").Substring(0, Math.Min(40, (packet.Action ?? "").Length)));
+                    await RouteAsync(session, packet).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex)
+            {
+                if (!stop.IsCancellationRequested) WriteLog("Kết nối " + session.Endpoint + ": " + ex.GetType().Name);
             }
             finally
             {
-                _session.WriteLock.Release();
+                sessions.TryRemove(session.SessionId, out _);
+                session.Stream.Dispose();
+                session.TcpClient.Close();
+                foreach (var cart in displays.Where(x => x.Value.Session == session).ToArray())
+                {
+                    if (((System.Collections.Generic.ICollection<System.Collections.Generic.KeyValuePair<string, CartSubscription>>)displays).Remove(cart))
+                        await NotifyCounterAsync(cart.Key).ConfigureAwait(false);
+                }
+                if (!stop.IsCancellationRequested) await PushAsync("SESSIONS_CHANGED", s => s.Role == "Admin").ConfigureAwait(false);
+                WriteLog("− " + session.Endpoint);
             }
         }
 
-        private async Task BroadcastAsync(Packet packet, string excludeSessionId = null)
+        private async Task RouteAsync(ClientSession session, Packet request)
         {
-            foreach(var kvp in session)
+            var response = new Packet { RequestId = request.RequestId, Action = request.Action + "_RES" };
+            CommandType command = default(CommandType);
+            JToken result = null;
+            JObject data = null;
+            string counter = null;
+            try
             {
-                if (kvp.Key == excludeSessionId) continue;
-                await SendToClientAsync(kvp.Value, packet);
+                if (!Enum.TryParse(request.Action, false, out command) || command.ToString() != request.Action)
+                    throw new DomainException("Lệnh không được hỗ trợ.");
+                data = string.IsNullOrWhiteSpace(request.Data) ? new JObject() : WireJson.Object(request.Data);
+                switch (command)
+                {
+                    case CommandType.LOGIN:
+                        lock (identity)
+                        {
+                            if (session.Role != "Guest") throw new DomainException("Phiên đã được sử dụng.");
+                            var user = service.Login(data);
+                            if (sessions.Values.Any(s => s != session && string.Equals(s.Username, user.Username, StringComparison.OrdinalIgnoreCase)))
+                                throw new DomainException("Tài khoản đang đăng nhập ở máy khác.");
+                            session.Username = user.Username;
+                            session.Role = user.Role;
+                            result = JObject.FromObject(user);
+                            ((JObject)result).Remove("PasswordHash");
+                        }
+                        break;
+                    case CommandType.LOGOUT: PharmacyService.Employees(session); break;
+                    case CommandType.SESSIONS: PharmacyService.Permit(session, "Admin"); result = Online(); break;
+                    case CommandType.KICK:
+                        PharmacyService.Permit(session, "Admin");
+                        string target = (string)data["Id"];
+                        if (target == session.SessionId) throw new DomainException("Hãy dùng Đăng xuất để đóng phiên hiện tại.");
+                        await KickAsync(target, session).ConfigureAwait(false);
+                        break;
+                    case CommandType.SUBSCRIBE:
+                        if (session.Role != "Guest") throw new DomainException("Phiên đã được sử dụng.");
+                        string mode = (string)data["Mode"];
+                        string pair = ((string)data["Counter"])?.Trim();
+                        if (mode != "Queue" && (mode != "Cart" || string.IsNullOrWhiteSpace(pair) || pair.Length > 40))
+                            throw new DomainException("Chọn Queue hoặc Cart kèm tên quầy.");
+                        session.Counter = mode == "Cart" ? pair : null;
+                        session.DisplayMode = mode;
+                        session.Role = "Display";
+                        break;
+                    case CommandType.DISPLAY:
+                        result = service.DisplayCart(session, data, out counter);
+                        if ((bool?)data["Clear"] == true) displays.TryRemove(counter, out _);
+                        else displays[counter] = new CartSubscription(session, data);
+                        break;
+                    case CommandType.DISPLAY_GET:
+                        if (session.Role != "Display" || session.DisplayMode != "Cart") throw new DomainException("Chỉ màn hình giỏ hàng được đọc.");
+                        displays.TryGetValue(session.Counter, out var cart);
+                        if (cart != null && IsStaff(cart.Session))
+                        {
+                            try
+                            {
+                                var snapshot = service.DisplayCart(cart.Session, cart.Payload, out var currentCounter);
+                                if (string.Equals(session.Counter, currentCounter, StringComparison.OrdinalIgnoreCase)) result = snapshot;
+                            }
+                            catch (DomainException) { }
+                        }
+                        break;
+                    default:
+                        if (session.Role == "Display" && command != CommandType.QUEUE) throw new DomainException("Màn hình chỉ có quyền xem.");
+                        result = service.Execute(session, command, data, request.Attachment, out var attachment);
+                        response.Attachment = attachment;
+                        break;
+                }
+                response.Success = command != CommandType.VERIFY_OTP || (bool)result;
+                response.Message = command == CommandType.REGISTER ? "Đã gửi đăng ký. Quản lý cần kích hoạt tài khoản." :
+                    response.Success ? "Thành công." : "Mã OTP không hợp lệ hoặc đã hết hạn.";
+                response.Data = result?.ToString(Formatting.None);
             }
+            catch (DomainException ex) { response.Message = ex.Message; }
+            catch (Exception ex) when (ex is JsonException || ex is FormatException || ex is ArgumentException || ex is OverflowException)
+            { response.Message = "Dữ liệu gửi lên không hợp lệ."; }
+            catch (Exception ex)
+            {
+                WriteLog("Lỗi xử lý " + command + ": " + ex.GetType().Name);
+                response.Message = "Server không xử lý được yêu cầu. Kiểm tra cấu hình và nhật ký.";
+            }
+
+            await TrySendAsync(session, response).ConfigureAwait(false);
+            if (response.Success) await PublishAsync(session, command, data, result, counter).ConfigureAwait(false);
+        }
+
+        private async Task PublishAsync(ClientSession session, CommandType command, JObject data, JToken result, string counter)
+        {
+            switch (command)
+            {
+                case CommandType.LOGIN: case CommandType.SUBSCRIBE:
+                    await PushAsync("SESSIONS_CHANGED", s => s.Role == "Admin").ConfigureAwait(false);
+                    break;
+                case CommandType.LOGOUT:
+                    lock (identity) { session.Role = "Guest"; session.Username = ""; session.ResetEmail = null; }
+                    session.TcpClient.Close();
+                    break;
+                case CommandType.USER_SAVE:
+                case CommandType.RESET_PASS:
+                    string changed = (string)result["Username"];
+                    await Task.WhenAll(sessions.Values.Where(s => string.Equals(s.Username, changed, StringComparison.OrdinalIgnoreCase))
+                        .Select(s => DisconnectAsync(s, "Tài khoản đã thay đổi. Vui lòng đăng nhập lại."))).ConfigureAwait(false);
+                    break;
+                case CommandType.SALE:
+                case CommandType.SHIFT_CLOSE:
+                    string shiftCounter = (string)result["Counter"];
+                    if (!string.IsNullOrEmpty(shiftCounter))
+                    {
+                        displays.TryRemove(shiftCounter, out _);
+                        await NotifyCounterAsync(shiftCounter).ConfigureAwait(false);
+                    }
+                    await PushAsync("INVOICES_CHANGED", s => s.Role == "Admin" || s.Role == "Pharmacist").ConfigureAwait(false);
+                    if (command == CommandType.SALE)
+                    {
+                        await PushAsync("STOCK_CHANGED", IsStaff).ConfigureAwait(false);
+                        await NotifyCounterAsync(null).ConfigureAwait(false);
+                    }
+                    break;
+                case CommandType.PRODUCT_SAVE: case CommandType.VOUCHER_SAVE: case CommandType.CLEARANCE_SAVE:
+                case CommandType.APPROVAL_DECIDE: case CommandType.RULE_SAVE: case CommandType.CUSTOMER_SAVE:
+                    await NotifyCounterAsync(null).ConfigureAwait(false);
+                    await PushAsync("STOCK_CHANGED", IsStaff).ConfigureAwait(false);
+                    if (command == CommandType.APPROVAL_DECIDE)
+                    {
+                        await PushApprovalAsync(result).ConfigureAwait(false);
+                        await PushAsync("INVOICES_CHANGED", s => s.Role == "Admin" || s.Role == "Pharmacist").ConfigureAwait(false);
+                    }
+                    break;
+                case CommandType.APPROVAL_CREATE: case CommandType.VOID_REQUEST: case CommandType.RX_SUBMIT:
+                    await PushApprovalAsync(result).ConfigureAwait(false);
+                    break;
+                case CommandType.QUEUE_ADD: case CommandType.QUEUE_NEXT:
+                    await PushAsync("QUEUE_CHANGED", s => IsStaff(s) || s.DisplayMode == "Queue").ConfigureAwait(false);
+                    break;
+                case CommandType.DISPLAY:
+                    await PushAsync("DISPLAY_CHANGED", s => s.DisplayMode == "Cart" && string.Equals(s.Counter, counter, StringComparison.OrdinalIgnoreCase)).ConfigureAwait(false);
+                    break;
+                case CommandType.CHAT_SEND:
+                    string to = (string)result["To"];
+                    await PushAsync("CHAT_CHANGED", s => IsStaff(s) && (s == session || to == "*" ||
+                        string.Equals(s.Username, to, StringComparison.OrdinalIgnoreCase) || "@" + s.Role == to)).ConfigureAwait(false);
+                    break;
+            }
+        }
+
+        private Task NotifyCounterAsync(string counter) =>
+            PushAsync("DISPLAY_CHANGED", s => s.DisplayMode == "Cart" &&
+                (string.IsNullOrWhiteSpace(counter) || string.Equals(counter, s.Counter, StringComparison.OrdinalIgnoreCase)));
+
+        private Task PushApprovalAsync(JToken item) => PushAsync("APPROVALS_CHANGED", s =>
+            s.Role == "Admin" || (s.Role == "Warehouse" && (string)item["Kind"] == "Restock") ||
+            (IsStaff(s) && string.Equals(s.Username, (string)item["Owner"], StringComparison.OrdinalIgnoreCase)));
+
+        private async Task KickAsync(string id, ClientSession actor)
+        {
+            if (string.IsNullOrWhiteSpace(id) || !sessions.TryGetValue(id, out var target)) throw new DomainException("Máy trạm đã ngắt kết nối.");
+            service.RecordKick(actor, target);
+            await DisconnectAsync(target, "Server đã ngắt phiên máy trạm.").ConfigureAwait(false);
+        }
+
+        private async Task DisconnectAsync(ClientSession target, string message)
+        {
+            await TrySendAsync(target, new Packet { Action = "KICKED", Message = message }).ConfigureAwait(false);
+            target.TcpClient.Close();
+        }
+
+        private static bool IsStaff(ClientSession s) => s.Role == "Admin" || s.Role == "Warehouse" || s.Role == "Pharmacist";
+
+        private async Task AlertLoopAsync(CancellationToken stop)
+        {
+            string previous = null;
+            try
+            {
+                while (!stop.IsCancellationRequested)
+                {
+                    var tick = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    using (stop.Register(() => tick.TrySetCanceled()))
+                    using (new Timer(_ => tick.TrySetResult(true), null, AlertInterval, Timeout.InfiniteTimeSpan))
+                        await tick.Task.ConfigureAwait(false);
+                    string current = service.StockAlerts().ToString(Formatting.None);
+                    if (current != previous)
+                    {
+                        previous = current;
+                        await PushAsync("ALERTS_CHANGED", s => s.Role == "Admin" || s.Role == "Warehouse").ConfigureAwait(false);
+                    }
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { WriteLog("Lỗi kiểm tra cảnh báo: " + ex.GetType().Name); }
+        }
+
+        private Task PushAsync(string action, Func<ClientSession, bool> filter) =>
+            Task.WhenAll(sessions.Values.Where(filter).Select(s => TrySendAsync(s, new Packet { Action = action, Success = true })));
+
+        private async Task TrySendAsync(ClientSession session, Packet packet)
+        {
+            if (!await session.WriteLock.WaitAsync(5000).ConfigureAwait(false))
+            {
+                session.TcpClient.Close();
+                return;
+            }
+            try
+            {
+                var send = TcpFraming.SendPacketAsync(session.Stream, packet);
+                if (await Task.WhenAny(send, Task.Delay(5000)).ConfigureAwait(false) != send) session.TcpClient.Close();
+                await send.ConfigureAwait(false);
+                WriteLog("→ " + session.Endpoint + " " + packet.Action);
+            }
+            catch (Exception) { session.TcpClient.Close(); }
+            finally { session.WriteLock.Release(); }
+        }
+
+        private void WriteLog(string message) => Log?.Invoke(DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture) + "  " + message);
+
+        private sealed class CartSubscription
+        {
+            public readonly ClientSession Session;
+            public readonly JObject Payload;
+            public CartSubscription(ClientSession session, JObject payload) { Session = session; Payload = payload; }
         }
     }
 }

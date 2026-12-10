@@ -1,20 +1,16 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading.Tasks;
+using System;
 using System.Windows.Forms;
 
 namespace PharmacyServer
 {
     internal static class Program
     {
-        static void Main(string[] args)
+        [STAThread]
+        private static void Main()
         {
-            Console.OutputEncoding = System.Text.Encoding.UTF8;
-            Console.Title = "Pharmacy TCP Server";
-            var server = new ServerEngine();
-            server.Start(15000);
-            Console.ReadLine();
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.Run(new MonitorForm());
         }
     }
 }

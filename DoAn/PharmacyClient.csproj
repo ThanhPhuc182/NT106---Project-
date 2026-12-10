@@ -7,7 +7,7 @@
     <ProjectGuid>{23735F45-CD68-4FEC-8061-9BA9C349741D}</ProjectGuid>
     <OutputType>WinExe</OutputType>
     <RootNamespace>PharmacyClient</RootNamespace>
-    <AssemblyName>PharmacyClient</AssemblyName>
+    <AssemblyName>Pharmacy.Client</AssemblyName>
     <TargetFrameworkVersion>v4.7.2</TargetFrameworkVersion>
     <FileAlignment>512</FileAlignment>
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
@@ -40,6 +40,11 @@
       <HintPath>C:\Program Files (x86)\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.7.2\System.dll</HintPath>
     </Reference>
     <Reference Include="System.Configuration" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="PdfSharp">
+      <HintPath>..\packages\PdfSharp.1.50.5147\lib\net20\PdfSharp.dll</HintPath>
+      <Private>True</Private>
+    </Reference>
     <Reference Include="System.Core" />
     <Reference Include="System.Xml.Linq" />
     <Reference Include="System.Data.DataSetExtensions" />
@@ -71,6 +76,21 @@
     <Compile Include="GUI\ResetPassword.Designer.cs">
       <DependentUpon>ResetPassword.cs</DependentUpon>
     </Compile>
+    <Compile Include="GUI\Dashboard.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="GUI\DashboardOperations.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="GUI\DashboardPos.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="GUI\DashboardReports.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="GUI\EditDialog.cs" />
+    <Compile Include="GUI\TabularDocument.cs" />
+    <Compile Include="..\Ui\Theme.cs" />
     <Compile Include="NetworkClient.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />

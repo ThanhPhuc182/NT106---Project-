@@ -1,13 +1,13 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
-using System.Data;
 using System.Drawing;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using SharedModels;
+using Newtonsoft.Json;
 using PharmacyClient.DTO;
 
 namespace PharmacyClient.GUI
@@ -52,8 +52,29 @@ namespace PharmacyClient.GUI
                     MessageBox.Show(Req.Message, "Đăng nhập thất bại", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
+
+                UserDTO employee = JsonConvert.DeserializeObject<UserDTO>(Req.Data);
+                UserSession.UserCurrent = employee;
+                txt_password.Clear();
+                bool kicked;
+                try
+                {
+                    using (var dashboard = new Dashboard(employee))
+                    {
+                        Hide();
+                        dashboard.ShowDialog();
+                        kicked = dashboard.WasKicked;
+                    }
+                    if (!kicked) await NetworkClient.Instance.Connection.RequestAsync(CommandType.LOGOUT);
+                }
+                finally
+                {
+                    await NetworkClient.Instance.Connection.DisconnectAsync();
+                    UserSession.Clear();
+                    Show();
+                }
             }
-            catch (Exception ex) 
+            catch (Exception ex)
             {
                 MessageBox.Show("Không thể kết nối tới Server: " + ex.Message, "Lỗi mạng", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
@@ -73,7 +94,7 @@ namespace PharmacyClient.GUI
         {
             Application.Exit();
         }
-        
+
         private void OpenChildForm(Form childForm)
         {
             this.Hide();
