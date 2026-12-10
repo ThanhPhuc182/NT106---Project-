@@ -1,5 +1,6 @@
-<Solution>
-  <Project Path="DoAn/PharmacyClient.csproj" Id="23735f45-cd68-4fec-8061-9ba9c349741d" />
-  <Project Path="PharmacyServer/PharmacyServer.csproj" Id="4e9fef9a-ddbf-418c-9449-0acd041ffd11" />
-  <Project Path="SharedModels/SharedModels.csproj" Id="c06d4d5f-9b2b-48c2-be05-f0b6b36a267f" />
+﻿<Solution>
+  <Project Path="DoAn/PharmacyClient.csproj" DisplayName="Pharmacy.Client" Id="23735f45-cd68-4fec-8061-9ba9c349741d" />
+  <Project Path="PharmacyServer/PharmacyServer.csproj" DisplayName="Pharmacy.Server" Id="4e9fef9a-ddbf-418c-9449-0acd041ffd11" />
+  <Project Path="SharedModels/SharedModels.csproj" DisplayName="Pharmacy.Shared" Id="c06d4d5f-9b2b-48c2-be05-f0b6b36a267f" />
+  <Project Path="PharmacyDisplay/PharmacyDisplay.csproj" DisplayName="Pharmacy.Display" Id="85875d04-fc93-4b39-9af4-16b264ae5d74" />
 </Solution>

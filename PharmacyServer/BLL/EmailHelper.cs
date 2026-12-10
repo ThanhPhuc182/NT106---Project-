@@ -1,34 +1,25 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
-using System.Net.Mail;
+using System;
 using System.Net;
+using System.Net.Mail;
 
 namespace PharmacyServer.BLL
 {
     public static class EmailHelper
     {
-        public static void SendOtpEmail(string Email, string otp)
+        public static void SendOtpEmail(string email, string otp)
         {
-            string senderEmail = "25522031@gm.uit.edu.vn";
-            string appPassword = "fxbg adzt mhmb xxro";
-
-            using (SmtpClient smtp = new SmtpClient("smtp.gmail.com", 587))
+            string sender = Environment.GetEnvironmentVariable("PHARMACY_SMTP_USER");
+            string password = Environment.GetEnvironmentVariable("PHARMACY_SMTP_PASSWORD");
+            if (string.IsNullOrWhiteSpace(sender) || string.IsNullOrWhiteSpace(password))
+                throw new InvalidOperationException("Server chưa cấu hình SMTP.");
+            using (var smtp = new SmtpClient(Environment.GetEnvironmentVariable("PHARMACY_SMTP_HOST") ?? "smtp.gmail.com", 587))
+            using (var mail = new MailMessage(sender, email, "Mã OTP nhà thuốc", "Mã xác nhận: " + otp + "\nCó hiệu lực trong 5 phút."))
             {
-                smtp.Credentials = new NetworkCredential(senderEmail, appPassword);
+                smtp.Credentials = new NetworkCredential(sender, password);
                 smtp.EnableSsl = true;
-
-                MailMessage mail = new MailMessage(
-                    senderEmail,
-                    Email,
-                    "Mã OTP khôi phục mật khẩu",
-                    $"Mã xác nhận của bạn là: {otp}\nCó hiệu lực trong vòng 5 phút");
-
+                smtp.Timeout = 8000;
                 smtp.Send(mail);
             }
-
         }
     }
 }

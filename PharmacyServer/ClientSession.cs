@@ -1,26 +1,34 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
+using System;
+using System.IO;
+using System.Net;
 using System.Net.Sockets;
-using System.Text;
 using System.Threading;
-using System.Threading.Tasks;
 
 namespace PharmacyServer
 {
-    public class ClientSession
+    public sealed class ClientSession
     {
-        public string SessionId { get; set; } = Guid.NewGuid().ToString("N");
-        public TcpClient TcpClient { get; }
-        public NetworkStream Stream { get; }
-        public string Username { get; set; } = "Chưa đăng nhập";
-        public string Role { get; set; } = "Guest";
-        public SemaphoreSlim WriteLock { get; } = new SemaphoreSlim(1, 1);
-
-        public ClientSession (TcpClient client)
+        internal ClientSession(TcpClient client)
         {
             TcpClient = client;
+            client.NoDelay = true;
+            var remote = (IPEndPoint)client.Client.RemoteEndPoint;
+            Endpoint = remote.ToString();
+            Address = remote.Address.ToString();
             Stream = client.GetStream();
         }
+
+        public string SessionId { get; } = Guid.NewGuid().ToString("N");
+        public string Endpoint { get; }
+        public string Address { get; }
+        public string Username { get; internal set; } = "";
+        public string Role { get; internal set; } = "Guest";
+        internal TcpClient TcpClient { get; }
+        internal Stream Stream { get; set; }
+        internal SemaphoreSlim WriteLock { get; } = new SemaphoreSlim(1, 1);
+        internal string DisplayMode { get; set; }
+        internal string Counter { get; set; }
+        internal string ResetEmail { get; set; }
+        internal string ResetProof { get; set; }
     }
 }
