@@ -50,14 +50,52 @@ namespace PharmacyServer.BLL
             catch { db.Dispose(); throw; }
         }
 
-        public UserDTO Login(JObject data)
+
+        private readonly Dictionary<string, (int Fails, DateTimeOffset LockUntil)> loginGuard =
+            new Dictionary<string, (int, DateTimeOffset)>(StringComparer.OrdinalIgnoreCase);
+        public UserDTO Login(JObject data, string clientIp = "unknown")
         {
-            string key = Key(Required(data, "Username", 64));
+            string rawUser = Required(data, "Username", 64);
+            string key = Key(rawUser);
             string password = (string)data["Password"] ?? "";
             JObject user;
-            lock (gate) user = db.Get("user", key);
-            Require(password.Length > 0 && password.Length <= 256 && user != null && SecurityHelper.VerifyPassword(password, Text(user, "Hash")) && Text(user, "Status") == "Active",
-                "Thông tin đăng nhập không hợp lệ hoặc tài khoản đã khóa.");
+            lock (gate)
+            {
+                if (loginGuard.TryGetValue(key, out var state) && state.LockUntil > DateTimeOffset.UtcNow)
+                    throw new DomainException("Tài khoản bị khóa 5 phút do đăng nhập sai quá nhiều lần.");
+                user = db.Get("user", key);
+                bool valid = password.Length > 0 && password.Length <= 256 && user != null &&
+                             SecurityHelper.VerifyPassword(password, Text(user, "Hash")) &&
+                             Text(user, "Status") == "Active";
+
+                if (!valid)
+                {
+                    int fails = loginGuard.TryGetValue(key, out var cur) ? cur.Fails + 1 : 1;
+                    var lockUntil = fails >= 5 ? DateTimeOffset.UtcNow.AddMinutes(5) : DateTimeOffset.MinValue;
+                    loginGuard[key] = (fails >= 5 ? 0 : fails, lockUntil);
+
+                    db.Audit(new JObject
+                    {
+                        ["At"] = Now(),
+                        ["User"] = rawUser,
+                        ["IP"] = clientIp,
+                        ["Action"] = "LOGIN_FAILED",
+                        ["Subject"] = key,
+                        ["Details"] = "Lần thử sai: " + fails
+                    });
+                    throw new DomainException("Thông tin đăng nhập không hợp lệ hoặc tài khoản đã khóa.");
+                }
+
+                loginGuard.Remove(key);
+                db.Audit(new JObject
+                {
+                    ["At"] = Now(),
+                    ["User"] = Text(user, "Username"),
+                    ["IP"] = clientIp,
+                    ["Action"] = "LOGIN_SUCCESS",
+                    ["Subject"] = key
+                });
+            }
             return PublicUser(user).ToObject<UserDTO>();
         }
 
@@ -92,7 +130,7 @@ namespace PharmacyServer.BLL
                         lock (gate)
                         {
                             JObject current = db.Get("otp", Key(email));
-                            if (Text(current, "Hash") == OtpHash(otp)) db.Delete("otp", Key(email));
+                            if (Text(current, "Hash") == OtpHash(email, otp)) db.Delete("otp", Key(email));
                         }
                         throw;
                     }
@@ -221,8 +259,12 @@ namespace PharmacyServer.BLL
                 case CommandType.SHIFT_CLOSE: Permit(session, "Pharmacist"); return CloseShift(session, data);
                 case CommandType.SALE:
                     Permit(session, "Pharmacist");
-                    // TODO(thanh toán): Xác minh kết quả tại Server, sau đó gọi FinalizeSale.
-                    throw new DomainException("Chức năng thanh toán chưa được tích hợp.");
+                    long confirmedTotal = Number(data, "Total");
+                    string recordedMethod = Required(data, "Payment", 20);
+                    Require(recordedMethod == "Cash" || recordedMethod == "Transfer"|| recordedMethod == "Card", "Hình thức thanh toán không hợp lệ.");
+                    long paid = Number(data, "Paid");
+                    Require(paid >= confirmedTotal, "Số tiền khách đưa chưa đủ.");
+                    return FinalizeSale(session, data, confirmedTotal, recordedMethod);
                 case CommandType.APPROVAL_CREATE: return CreateStockRequest(session, data);
                 case CommandType.APPROVAL_DECIDE: return Decide(session, data);
                 case CommandType.VOID_REQUEST: Permit(session, "Pharmacist", "Admin"); return RequestVoid(session, data);
@@ -280,9 +322,12 @@ namespace PharmacyServer.BLL
             return (BitConverter.ToUInt32(bytes, 0) % 1000000).ToString("D6", CultureInfo.InvariantCulture);
         }
 
-        private static string OtpHash(string otp)
+        private static string OtpHash(string email, string otp)
         {
-            using (var sha = SHA256.Create()) return Convert.ToBase64String(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(otp)));
+            byte[] keyBytes = System.Text.Encoding.UTF8.GetBytes(Key(email));
+            using (var hmac = new HMACSHA256(keyBytes))
+                return Convert.ToBase64String(hmac.ComputeHash(System.Text.Encoding.UTF8.GetBytes(otp)));
+
         }
 
         private bool SaveOtp(string email, string otp)
@@ -293,7 +338,7 @@ namespace PharmacyServer.BLL
             var existing = db.Get("otp", id);
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             Require(existing == null || Long(existing, "Expiry") - 240 <= now, "Vui lòng đợi một phút trước khi yêu cầu lại.");
-            db.Put("otp", id, new JObject { ["Hash"] = OtpHash(otp), ["User"] = Text(user, "Id"), ["Expiry"] = now + 300, ["Attempts"] = 0 });
+            db.Put("otp", id, new JObject { ["Hash"] = OtpHash(email, otp), ["User"] = Text(user, "Id"), ["Expiry"] = now + 300, ["Attempts"] = 0 });
             return true;
         }
 
@@ -306,7 +351,7 @@ namespace PharmacyServer.BLL
                 return new JValue(false);
             record["Attempts"] = Long(record, "Attempts") + 1;
             db.Put("otp", email, record);
-            bool valid = SecurityHelper.FixedTimeEquals(Convert.FromBase64String(Text(record, "Hash")), Convert.FromBase64String(OtpHash(Required(data, "Otp", 6))));
+            bool valid = SecurityHelper.FixedTimeEquals(Convert.FromBase64String(Text(record, "Hash")), Convert.FromBase64String(OtpHash(email, Required(data, "Otp", 6))));
             if (valid)
             {
                 session.ResetEmail = email;

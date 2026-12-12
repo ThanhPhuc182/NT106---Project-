@@ -54,16 +54,16 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
-    <Compile Include="DisplayForm.cs" />
+    <Compile Include="DisplayForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
     <Compile Include="..\Ui\Theme.cs" />
   </ItemGroup>
-
   <ItemGroup>
     <ProjectReference Include="..\SharedModels\SharedModels.csproj">
       <Project>{c06d4d5f-9b2b-48c2-be05-f0b6b36a267f}</Project>
       <Name>SharedModels</Name>
     </ProjectReference>
   </ItemGroup>
-
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>

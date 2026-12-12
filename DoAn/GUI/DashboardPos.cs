@@ -106,10 +106,46 @@ namespace PharmacyClient.GUI
                 var row = Need(productGrid);
                 await StockForm("Restock", new JObject { ["Product"] = Get(row, "Id") });
             }) });
-            // TODO(thanh toán): Nối nút với luồng mới, dùng CartPayload và lệnh SALE.
-            var checkout = Theme.Button("Thanh toán (chưa tích hợp)");
-            checkout.Enabled = false;
-            controls.Controls.Add(checkout);
+
+            controls.Controls.Add(ActionButton("Thanh toán", async () =>
+            {
+                if (cart.Count == 0) throw new InvalidOperationException("Giỏ hàng đang trống.");
+
+                var quote = (JObject)await Api(CommandType.QUOTE, CartPayload());
+                var findings = quote["Findings"] as JArray;
+                if (findings != null && findings.Count > 0)
+                    throw new InvalidOperationException(string.Join("\n", findings.Value<string>()));
+
+                long total = Value(quote, "Total");
+
+                var payment = Edit("Thanh toán • Tổng " + Money(total), null,
+                    F("Payment", "Hình thức", "Cash", "Transfer", "Card", "Cash"),
+                    F("Paid", "Khách đưa (VND)", total.ToString()));
+                if (payment == null) return;
+
+                if (!long.TryParse(Get(payment, "Paid"), out long paid) || paid < total)
+                    throw new InvalidOperationException("Số tiền khách đưa phải lớn hơn hoặc bằng " + Money(total) + ".");
+
+                var payload = CartPayload();
+                payload["Id"] = Guid.NewGuid().ToString("N");
+                payload["Total"] = total;
+                payload["Payment"] = Get(payment, "Payment");
+                payload["Paid"] = paid;
+
+                var invoice = (JObject)await Api(CommandType.SALE, payload);
+                long change = paid - total;
+
+                cart.Clear();
+                prescriptionId = "";
+                rxButton.Text = "Chọn Rx";
+                if (mirrorCart) await Api(CommandType.DISPLAY, new { clear = true });
+                await refresh();
+
+                string msg = "Thanh toán thành công! Mã HĐ: " + Get(invoice, "Id");
+                if (change > 0) msg += ". Tiền thừa: " + Money(change);
+                Say(msg);
+            }));
+
             productGrid.CellDoubleClick += async (s, e) => { if (e.RowIndex >= 0) await Run(AddProduct); };
             rxButton.Text = prescriptionId.Length == 0 ? "Chọn Rx" : "Rx đã chọn";
             rxButton.Click += async (s, e) => await Run(async () =>

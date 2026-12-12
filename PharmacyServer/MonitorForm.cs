@@ -123,5 +123,17 @@ namespace PharmacyServer
             try { await engine.KickLocalAsync(id); UpdateOnline(); }
             catch (Exception ex) { AddLog(ex.Message); }
         }
+
+        private void InitializeComponent()
+        {
+            this.SuspendLayout();
+            // 
+            // MonitorForm
+            // 
+            this.ClientSize = new System.Drawing.Size(282, 253);
+            this.Name = "MonitorForm";
+            this.ResumeLayout(false);
+
+        }
     }
 }
