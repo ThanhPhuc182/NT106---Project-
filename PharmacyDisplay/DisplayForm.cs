@@ -22,6 +22,7 @@ namespace PharmacyDisplay
         private readonly Label title = Theme.Label("Màn hình khách hàng", 29, true);
         private readonly Label state = Theme.Label("Chưa kết nối");
         private readonly Label total = Theme.Label("", 24, true);
+        private readonly Label paymentInfo = Theme.Label("", 16, true);
         private readonly DataGridView list = Theme.Grid();
         private readonly Timer sync = new Timer { Interval = 600 };
         private readonly Button connect;
@@ -46,20 +47,23 @@ namespace PharmacyDisplay
             controls.Controls.AddRange(new Control[] { Theme.Label("Server"), host, port, tls, mode, counter, connect,
                 Theme.Button("Toàn màn hình · F11", (s, e) => ToggleFullScreen()) });
 
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(23, 15, 23, 14), ColumnCount = 1, RowCount = 5 };
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(23, 15, 23, 14), ColumnCount = 1, RowCount = 6 };
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             list.RowTemplate.Height = 56;
             list.Font = new Font("Segoe UI", 16F);
             list.ColumnHeadersHeight = 43;
+            paymentInfo.Visible = false;
             layout.Controls.Add(controls, 0, 0);
             layout.Controls.Add(title, 0, 1);
             layout.Controls.Add(list, 0, 2);
             layout.Controls.Add(total, 0, 3);
-            layout.Controls.Add(state, 0, 4);
+            layout.Controls.Add(paymentInfo, 0, 4);
+            layout.Controls.Add(state, 0, 5);
             Controls.Add(layout);
             SetColumns(false);
             sync.Tick += async (s, e) =>
@@ -70,7 +74,7 @@ namespace PharmacyDisplay
                     if (DateTimeOffset.UtcNow >= retryAfter) await Subscribe();
                     return;
                 }
-                if (++tickCount % 15 == 0) dirty = true; // Repairs a missed push, including a business-day change.
+                if (++tickCount % 15 == 0) dirty = true;
                 if (dirty) await UpdateView();
             };
             sync.Start();
@@ -175,6 +179,7 @@ namespace PharmacyDisplay
             if (cart) list.Columns[0].FillWeight = 190;
             list.ClearSelection();
             total.Visible = cart;
+            paymentInfo.Visible = false;
             Render(null);
         }
 
@@ -186,10 +191,49 @@ namespace PharmacyDisplay
                 var current = snapshot as JObject;
                 if (current?["Lines"] is JArray lines)
                     foreach (var line in lines.OfType<JObject>()) list.Rows.Add((string)line["Name"], (long)line["Quantity"], FormatMoney((long)line["Amount"]));
-                total.Text = current == null ? "Đang chờ giỏ hàng" : "Tổng tiền " + FormatMoney((long?)current["Total"] ?? 0);
+
+                if (current == null)
+                {
+                    total.Text = "Đang chờ giỏ hàng";
+                    paymentInfo.Visible = false;
+                }
+                else
+                {
+                    long totalValue = (long?)current["Total"] ?? 0;
+                    string status = (string)current["Status"] ?? "Cart";
+                    string payment = (string)current["Payment"] ?? "";
+                    long paid = (long?)current["Paid"] ?? 0;
+                    long change = (long?)current["Change"] ?? 0;
+
+                    string methodText = payment == "Cash" ? "Tiền mặt"
+                        : payment == "Transfer" ? "Chuyển khoản"
+                        : payment == "Card" ? "Thẻ" : "";
+
+                    if (status == "Paid")
+                    {
+                        total.Text = "ĐÃ THANH TOÁN • " + FormatMoney(totalValue);
+                        paymentInfo.Text = $"Hình thức: {methodText}  |  Khách đưa: {FormatMoney(paid)}  |  Tiền thối: {FormatMoney(change)}  —  Cảm ơn quý khách!";
+                        paymentInfo.ForeColor = Color.SeaGreen;
+                        paymentInfo.Visible = true;
+                    }
+                    else if (!string.IsNullOrEmpty(methodText) && paid > 0)
+                    {
+                        total.Text = "Tổng tiền " + FormatMoney(totalValue);
+                        paymentInfo.Text = $"Hình thức: {methodText}  |  Khách đưa: {FormatMoney(paid)}  |  Tiền thối: {FormatMoney(change)}";
+                        paymentInfo.ForeColor = title.ForeColor;
+                        paymentInfo.Visible = true;
+                    }
+                    else
+                    {
+                        total.Text = "Tổng tiền " + FormatMoney(totalValue);
+                        paymentInfo.Text = "";
+                        paymentInfo.Visible = false;
+                    }
+                }
             }
             else if (snapshot is JArray queue)
             {
+                paymentInfo.Visible = false;
                 foreach (var row in queue.OfType<JObject>().OrderBy(x => Priority((string)x["Status"])).ThenBy(x => (long)x["Number"]))
                 {
                     string status = (string)row["Status"];

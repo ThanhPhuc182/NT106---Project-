@@ -15,6 +15,8 @@ namespace PharmacyClient.GUI
         private string rememberedCounter = "Quầy 1";
         private string customerPhone = "", voucher = "", prescriptionId = "";
         private bool mirrorCart;
+        private bool holdingPaidDisplay;
+        private int paidDisplaySeq;
 
         private JObject CartPayload() => new JObject
         {
@@ -58,9 +60,10 @@ namespace PharmacyClient.GUI
                 {
                     summary.Text = Money(0);
                     warning.Text = "";
-                    if (mirrorCart) await Api(CommandType.DISPLAY, new { Clear = true });
+                    if (mirrorCart && !holdingPaidDisplay) await Api(CommandType.DISPLAY, new { Clear = true });
                     return;
                 }
+                holdingPaidDisplay = false;
                 var result = (JObject)await Api(CommandType.QUOTE, CartPayload());
                 summary.Text = Money(Value(result, "Total"));
                 long saved = Value(result, "Subtotal") - Value(result, "Total");
@@ -135,10 +138,41 @@ namespace PharmacyClient.GUI
                 var invoice = (JObject)await Api(CommandType.SALE, payload);
                 long change = paid - total;
 
+                var paidDisplay = CartPayload();
+                paidDisplay["Payment"] = Get(payment, "Payment");
+                paidDisplay["Paid"] = paid;
+                paidDisplay["Status"] = "Paid";
+
                 cart.Clear();
                 prescriptionId = "";
                 rxButton.Text = "Chọn Rx";
-                if (mirrorCart) await Api(CommandType.DISPLAY, new { clear = true });
+
+                if (mirrorCart)
+                {
+                    holdingPaidDisplay = true;
+                    int seq = ++paidDisplaySeq;
+                    await Api(CommandType.DISPLAY, paidDisplay);
+                    _ = Task.Run(async () =>
+                    {
+                        await Task.Delay(5000);
+                        if (!IsDisposed)
+                        {
+                            BeginInvoke((Action)(async () =>
+                            {
+                                if (!IsDisposed && holdingPaidDisplay && paidDisplaySeq == seq && cart.Count == 0)
+                                {
+                                    holdingPaidDisplay = false;
+                                    if (mirrorCart)
+                                    {
+                                        try { await Api(CommandType.DISPLAY, new { Clear = true }); }
+                                        catch { }
+                                    }
+                                }
+                            }));
+                        }
+                    });
+                }
+
                 await refresh();
 
                 string msg = "Thanh toán thành công! Mã HĐ: " + Get(invoice, "Id");

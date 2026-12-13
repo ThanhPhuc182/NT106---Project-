@@ -139,13 +139,29 @@ namespace PharmacyServer.BLL
                 var shift = CurrentShift(session);
                 Require(shift != null, "Mở ca để ghép với màn hình khách.");
                 counter = Text(shift, "Counter");
-                if (Flag(data, "Clear")) return new JObject { ["Lines"] = new JArray(), ["Total"] = 0 };
+                if (Flag(data, "Clear"))
+                    return new JObject { ["Lines"] = new JArray(), ["Total"] = 0, ["Status"] = "Cart", ["Payment"] = "", ["Paid"] = 0, ["Change"] = 0 };
                 var quote = Quote(session, data, false);
+                long total = Long(quote, "Total");
+                string payment = Text(data, "Payment") ?? "";
+                long paid = string.IsNullOrEmpty(Text(data, "Paid")) ? 0 : Number(data, "Paid");
+                long change = paid > total ? paid - total : 0;
+                string status = Text(data, "Status") ?? "Cart";
                 var lines = quote["Lines"].OfType<JObject>().Select(x => new JObject
                 {
-                    ["Name"] = Text(x, "Name"), ["Quantity"] = Long(x, "Quantity"), ["Amount"] = Long(x, "Amount")
+                    ["Name"] = Text(x, "Name"),
+                    ["Quantity"] = Long(x, "Quantity"),
+                    ["Amount"] = Long(x, "Amount")
                 });
-                return new JObject { ["Lines"] = Rows(lines), ["Total"] = Long(quote, "Total") };
+                return new JObject
+                {
+                    ["Lines"] = Rows(lines),
+                    ["Total"] = total,
+                    ["Payment"] = payment,
+                    ["Paid"] = paid,
+                    ["Change"] = change,
+                    ["Status"] = status
+                };
             }
         }
     }
