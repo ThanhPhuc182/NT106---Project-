@@ -31,7 +31,7 @@ internal static class Smoke
             directory = args[0];
             Run().GetAwaiter().GetResult();
             ExportSamples();
-            Console.WriteLine("PASS: TCP + SQLite + PDF/XLSX. Checkout inactive.");
+            Console.WriteLine("PASS: TCP, đối soát giao dịch, đơn vị đóng gói, kiểm kê, hàng trả, phân trang SQLite và xuất PDF/XLSX.");
             return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
@@ -94,7 +94,7 @@ internal static class Smoke
                 Check(alerts.Any(x => (string)x["Type"] == "Cận hạn"), "Expiry alert");
                 await Ok(pos, CommandType.SHIFT_OPEN, new { Opening = 50000, Counter = "Q1" });
                 await Failed(pos2, CommandType.SHIFT_OPEN, new { Opening = 0, Counter = "Q1" });
-                await Ok(pos2, CommandType.SHIFT_OPEN, new { Opening = 0, Counter = "Q2" });
+                var secondShift = await Ok(pos2, CommandType.SHIFT_OPEN, new { Opening = 20000, Counter = "Q2" });
 
                 var allergic = Basket("A", 1);
                 allergic["Customer"] = "0900000000";
@@ -143,11 +143,32 @@ internal static class Smoke
                 Check((long)(await Ok(pos, CommandType.QUOTE, draft))["Total"] == 9000, "Voucher still affects quote");
                 draft["Id"] = Guid.NewGuid().ToString("N");
                 draft["Payment"] = "Cash";
-                draft["ExpectedTotal"] = 9000;
+                draft["Total"] = 9000;
+                draft["Paid"] = 8000;
+                draft["Mirror"] = true;
                 var rejected = await pos.RequestAsync(CommandType.SALE, draft);
-                Check(!rejected.Success && rejected.Message.Contains("chưa được tích hợp"), "Legacy POS cannot finalize checkout");
+                Check(!rejected.Success && rejected.Rejected, "Insufficient amount rejected");
                 Check((long)Find(await Ok(admin, CommandType.VOUCHERS), "LAST")["Used"] == 0, "Rejected checkout leaves voucher untouched");
                 Check((long)Find(await Ok(warehouse, CommandType.LOTS), "A|FIRST")["Quantity"] == 2, "Rejected checkout leaves stock untouched");
+
+                draft["Paid"] = 10000;
+                var receiptPush = Watch(cart, "DISPLAY_CHANGED");
+                var invoice = await Ok(pos, CommandType.SALE, draft);
+                await Pushed(receiptPush);
+                var receipt = await Ok(cart, CommandType.DISPLAY_GET);
+                Check((string)receipt["Status"] == "Paid" && (long)receipt["Total"] == 9000 &&
+                    (long)receipt["Paid"] == 10000 && (long)receipt["Change"] == 1000, "Display uses committed receipt and change");
+                Check((await Ok(otherCart, CommandType.DISPLAY_GET)).Type == JTokenType.Null, "Paid receipt scoped to its counter");
+                Check((long)(await Ok(pos, CommandType.INVOICE, new { Id = Id(invoice) }))["Paid"] == 10000, "Amount tendered persisted");
+                Check(Id(await Ok(pos, CommandType.SALE, draft)) == Id(invoice), "Retry returns existing invoice");
+                var changedDraft = (JObject)draft.DeepClone();
+                changedDraft["Items"][0]["Product"] = "B";
+                var mismatch = await pos.RequestAsync(CommandType.SALE, changedDraft);
+                Check(!mismatch.Success && mismatch.Message.Contains("giỏ hàng"), "Same payment and ID with different basket rejected");
+                Check((string)(await Ok(pos, CommandType.SALE_RESOLVE, new { Id = Id(invoice) }))["Resolution"] == "Invoice",
+                    "An already booked invoice wins over resolution");
+                Check((long)Find(await Ok(admin, CommandType.VOUCHERS), "LAST")["Used"] == 1, "Retry consumes voucher once");
+                Check((long)Find(await Ok(warehouse, CommandType.LOTS), "A|FIRST")["Quantity"] == 1, "Retry decrements FEFO lot once");
 
                 var staleCount = await Ok(warehouse, CommandType.APPROVAL_CREATE, new { Kind = "Count", Product = "A", Batch = "FIRST", Quantity = 1, Unit = "Vien" });
                 await ApproveStock(warehouse, admin, new { Kind = "Count", Product = "A", Batch = "FIRST", Quantity = 0, Unit = "Vien" });
@@ -166,15 +187,40 @@ internal static class Smoke
                 await Ok(pos, CommandType.CHAT_SEND, new { To = "*", Message = "Thông báo thử" });
                 Check((await Ok(warehouse, CommandType.CHAT)).Count() == 2, "Broadcast chat");
                 var report = await Ok(admin, CommandType.REPORT, new { From = Day, To = Day, Group = "Month" });
-                Check((long)report["Revenue"] == 119000 && (long)report["Orders"] == 1, "Only historical invoice contributes to revenue");
+                Check((long)report["Revenue"] == 128000 && (long)report["Orders"] == 2, "Historical and new invoice contribute to revenue");
                 var shift = await Ok(pos, CommandType.SHIFT);
                 Check((long)(await Ok(pos, CommandType.SHIFT_CLOSE, new { Actual = (long)shift["Expected"] + 500 }))["Difference"] == 500, "Shift reconciliation");
                 Check((long)(await Ok(pos, CommandType.SHIFT))["Difference"] == 500, "Closed shift reconciliation remains available");
+                var voidRequest = await Ok(pos, CommandType.VOID_REQUEST, new { Id = Id(invoice), Note = "Khách trả hàng" });
+                await Failed(admin, CommandType.APPROVAL_DECIDE, new { Id = Id(voidRequest), Approved = true });
+                await Ok(admin, CommandType.APPROVAL_DECIDE, new { Id = Id(voidRequest), Approved = true, RefundConfirmed = true, RefundCounter = "Q2" });
+                var originalShift = await Ok(pos, CommandType.SHIFT);
+                Check((long)originalShift["Revenue"] == 9000 && (long)originalShift["Difference"] == 500, "Closed shift snapshot preserved after refund");
+                var refundShift = await Ok(pos2, CommandType.SHIFT);
+                Check((long)refundShift["Expected"] == 11000 && (long)refundShift["CashRefunds"] == 9000, "Refund debits the actual open drawer");
+                report = await Ok(admin, CommandType.REPORT, new { From = Day, To = Day, Group = "Month" });
+                Check((long)Find(await Ok(warehouse, CommandType.LOTS), "A|FIRST")["Quantity"] == 0,
+                    "Refund alone does not put pills back");
+                Check((long)report["Gross"] == 128000 && (long)report["Refunds"] == 9000 && (long)report["Revenue"] == 119000,
+                    "Refund reported separately from sales");
+                var byCounter = await Ok(admin, CommandType.REPORT, new { From = Day, To = Day, Counter = "Q2" });
+                Check((long)byCounter["Gross"] == 0 && (long)byCounter["Refunds"] == 9000,
+                    "Cash refund is reported at the actual refund counter");
                 Check((await Ok(admin, CommandType.AUDIT)).Any(x => (string)x["Action"] == "APPROVAL_DECIDE" && (string)x["IP"] == "127.0.0.1"), "Read-only audit IP");
                 var session = (await Ok(admin, CommandType.SESSIONS)).First(x => (string)x["Username"] == "pos2");
                 var kick = Watch(pos2, "KICKED");
                 await Ok(admin, CommandType.KICK, new { Id = Id(session) });
                 await Pushed(kick);
+                await Ok(admin, CommandType.USER_SAVE, new { Username = "pos2", Role = "Pharmacist", Status = "Disabled" });
+                await Failed(pos, CommandType.SHIFT_OPEN, new { Opening = 0, Counter = "Q2" });
+                Check((await Ok(admin, CommandType.SHIFTS)).Any(x => Id(x) == Id(secondShift) && (string)x["Status"] == "Open"),
+                    "Admin can find open shifts belonging to disabled users");
+                await Failed(admin, CommandType.SHIFT_CLOSE, new { Id = Id(secondShift), Actual = 11000 });
+                var adminClose = await Ok(admin, CommandType.SHIFT_CLOSE, new { Id = Id(secondShift), Actual = 11000, Reason = "Bàn giao ca" });
+                Check((string)adminClose["ClosedBy"] == "admin" && (long)adminClose["Difference"] == 0, "Manager closes blocked drawer");
+                var testShift = await Ok(pos, CommandType.SHIFT_OPEN, new { Opening = 0, Counter = "Q2" });
+                await VerifyStockAndPayments(admin, pos, warehouse, Id(testShift));
+                await Ok(pos, CommandType.SHIFT_CLOSE, new { Actual = 0 });
                 await Ok(warehouse, CommandType.LOGOUT);
             }
         }
@@ -190,6 +236,80 @@ internal static class Smoke
             }
         }
         finally { await engine.StopAsync(); }
+    }
+
+    private static async Task VerifyStockAndPayments(SocketClient admin, SocketClient pos, SocketClient warehouse, string shiftId)
+    {
+        await Ok(admin, CommandType.PRODUCT_SAVE, Drug("PACK", "ACT-PACK", 10000, false));
+        await ApproveStock(warehouse, admin, new { Kind = "Receipt", Product = "PACK", Batch = "SHELF", Supplier = "SUP",
+            Expiry = PharmacyTime.Today.AddDays(60).ToString("yyyy-MM-dd"), Quantity = 1, Unit = "Hop" });
+        var count = await Ok(warehouse, CommandType.APPROVAL_CREATE,
+            new { Kind = "Count", Product = "PACK", Batch = "SHELF", Boxes = 1, Blisters = 0, Loose = 0 });
+        await ApproveStock(warehouse, admin, new { Kind = "Split", Product = "PACK", Batch = "SHELF", Quantity = 1, Unit = "Hop" });
+        await Failed(admin, CommandType.APPROVAL_DECIDE, new { Id = Id(count), Approved = true });
+        var lot = Find(await Ok(warehouse, CommandType.LOTS), "PACK|SHELF");
+        Check((long)lot["Blisters"] == 2 && (long)lot["Quantity"] == 10, "Equal-pill split invalidates pending stock count");
+
+        var order = Basket("PACK", 1);
+        order["Items"][0]["Unit"] = "Hop";
+        Check((await Ok(pos, CommandType.QUOTE, order))["Findings"].Values<string>().Any(x => x.Contains("hộp")),
+            "A box cannot be made from two blisters");
+        await ApproveStock(warehouse, admin, new { Kind = "Count", Product = "PACK", Batch = "SHELF", Boxes = 1, Blisters = 1, Loose = 2 });
+        lot = Find(await Ok(warehouse, CommandType.LOTS), "PACK|SHELF");
+        Check((long)lot["Boxes"] == 1 && (long)lot["Blisters"] == 1 && (long)lot["Loose"] == 2 && (long)lot["Quantity"] == 17,
+            "Mixed package count updates each stock field");
+
+        order["Id"] = Guid.NewGuid().ToString("N");
+        order["ShiftId"] = shiftId;
+        order["Payment"] = "Cash";
+        order["Paid"] = 100000;
+        order["Total"] = 100000;
+        order["Voucher"] = "LAST";
+        await Failed(pos, CommandType.SALE, order);
+        Check((string)(await Ok(pos, CommandType.SALE_RESOLVE, new { Id = Id(order) }))["Resolution"] == "Pending",
+            "Rejected checkout can be reconciled without creating an invoice");
+        await Failed(pos, CommandType.SALE_RESOLVE, new { Id = Id(order), Resolution = "ConfirmRefund", Note = "test" });
+        order["Resolution"] = "Cancel";
+        Check((string)(await Ok(pos, CommandType.SALE_RESOLVE, order))["Resolution"] == "AwaitingRefund",
+            "Server reserves the cancellation before money is returned");
+        order.Remove("Resolution");
+        order.Remove("Voucher");
+        await Failed(pos, CommandType.SALE, order);
+        var resolve = new { Id = Id(order), Resolution = "ConfirmRefund", Note = "Khách đã nhận đủ" };
+        Check((string)(await Ok(pos, CommandType.SALE_RESOLVE, resolve))["Resolution"] == "Refunded" &&
+            (string)(await Ok(pos, CommandType.SALE_RESOLVE, resolve))["Resolution"] == "Refunded", "Refund acknowledgement is retry-safe");
+        await Failed(pos, CommandType.SALE, order);
+
+        await Ok(admin, CommandType.VOUCHER_SAVE, new { Id = "TESTPACK", Percent = 100, Limit = 1, Active = true, Expiry = Day });
+        order["Id"] = Guid.NewGuid().ToString("N");
+        order["Voucher"] = "TESTPACK";
+        order["Total"] = 0;
+        order["Paid"] = 0;
+        var invoice = await Ok(pos, CommandType.SALE, order);
+        var cancel = await Ok(pos, CommandType.VOID_REQUEST, new { Id = Id(invoice), Note = "Nhận lại hộp nguyên" });
+        await Ok(admin, CommandType.APPROVAL_DECIDE, new { Id = Id(cancel), Approved = true });
+        lot = Find(await Ok(warehouse, CommandType.LOTS), "PACK|SHELF");
+        Check((long)lot["Boxes"] == 0 && (long)lot["Quantity"] == 7, "Void leaves sold box out of stock");
+        var receipt = new { Kind = "SaleReturn", Invoice = Id(invoice), Lot = "PACK|SHELF", Boxes = 1, Blisters = 0, Loose = 0,
+            Restockable = true, Note = "Hộp nguyên đủ điều kiện" };
+        var returned = await Ok(pos, CommandType.APPROVAL_CREATE, receipt);
+        var duplicate = await Ok(pos, CommandType.APPROVAL_CREATE, receipt);
+        await Failed(admin, CommandType.APPROVAL_DECIDE, new { Id = Id(returned), Approved = true });
+        await Ok(admin, CommandType.APPROVAL_DECIDE, new { Id = Id(returned), Approved = true, StockConfirmed = true });
+        await Failed(admin, CommandType.APPROVAL_DECIDE, new { Id = Id(duplicate), Approved = true, StockConfirmed = true });
+        lot = Find(await Ok(warehouse, CommandType.LOTS), "PACK|SHELF");
+        Check((long)lot["Boxes"] == 1 && (long)lot["Loose"] == 2 && (long)lot["Quantity"] == 17,
+            "Returned sealed box is recorded once and stays sealed");
+
+        var filters = new { From = Day, To = Day, Counter = "q2", Limit = 1, Offset = 0 };
+        var page = await Ok(admin, CommandType.INVOICES, filters);
+        Check(page.Count() == 1 && Id(page.First) == Id(invoice), "Invoice index filters date and counter");
+        Check(!(await Ok(admin, CommandType.INVOICES, new { From = Day, To = Day, Counter = "Q2", Limit = 1, Offset = 1 })).Any(),
+            "Out-of-range page is empty");
+        var firstPage = await Ok(admin, CommandType.INVOICES, new { From = Day, To = Day, Limit = 1 });
+        var secondPage = await Ok(admin, CommandType.INVOICES, new { From = Day, To = Day, Limit = 1, Offset = 1 });
+        Check(firstPage.Count() == 1 && secondPage.Count() == 1 && Id(firstPage.First) != Id(secondPage.First),
+            "Paging uses stable ordering");
     }
 
     private static void ExportSamples()
@@ -262,8 +382,10 @@ internal static class Smoke
                     }
                     if (menu == "Bán hàng POS")
                     {
-                        var checkout = ControlsOf(dashboard).OfType<Button>().Single(b => b.Text == "Thanh toán (chưa tích hợp)");
-                        Check(!checkout.Enabled, "POS checkout placeholder is disabled");
+                        var checkout = ControlsOf(dashboard).OfType<Button>().Single(b => b.Text == "Thanh toán");
+                        Check(!checkout.Enabled, "POS prevents checkout while the basket is empty");
+                        Check(ControlsOf(dashboard).Any(c => c.GetType().FullName == "AntdUI.Input" && c.AccessibleName == "Tìm thuốc"),
+                            "POS search uses the AntdUI input");
                     }
                     Capture(dashboard, detail);
                     timer.Stop();
@@ -278,6 +400,7 @@ internal static class Smoke
                 }
             };
             form.Show();
+            if (user == "admin") Capture(form, "login.png");
             ControlsOf(form).OfType<TextBox>().First(t => t.Name == "txt_username").Text = user;
             ControlsOf(form).OfType<TextBox>().First(t => t.Name == "txt_password").Text = Password;
             var login = ControlsOf(form).OfType<Button>().First(b => b.Name == "btn_SignIn");
@@ -339,6 +462,9 @@ internal static class Smoke
                 ["Lines"] = new JArray(new JObject { ["Product"] = "A", ["Name"] = "Thuốc A", ["Quantity"] = 1, ["Amount"] = 119000 })
             };
             type.GetMethod("Put").Invoke(store, new object[] { "invoice", HistoricalInvoiceId, invoice });
+            // Simulate an invoice saved by a release without the metadata index.
+            type.GetMethod("Run", BindingFlags.NonPublic | BindingFlags.Instance)
+                .Invoke(store, new object[] { "DELETE FROM invoice_index WHERE id=?", new object[] { HistoricalInvoiceId } });
         }
     }
 

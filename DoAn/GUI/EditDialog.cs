@@ -58,7 +58,7 @@ namespace PharmacyClient.GUI
             var buttons = Theme.Bar();
             buttons.Dock = DockStyle.Bottom;
             buttons.Padding = new Padding(18, 5, 10, 8);
-            var accept = Theme.Button("Xác nhận");
+            var accept = Theme.Button("Xác nhận", primary: true);
             var cancel = Theme.Button("Đóng");
             accept.DialogResult = DialogResult.OK;
             cancel.DialogResult = DialogResult.Cancel;

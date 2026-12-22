@@ -1,4 +1,4 @@
-﻿using Newtonsoft.Json.Linq;
+using Newtonsoft.Json.Linq;
 using PharmacyServer.DAL;
 using SharedModels;
 using System;
@@ -144,7 +144,9 @@ namespace PharmacyServer.BLL
                 return db.Transaction(() =>
                 {
                     JToken result = Write(session, command, data, file);
-                    if (Audited(command))
+                    if (Audited(command) || (command == CommandType.SALE_RESOLVE &&
+                        (Text(data, "Resolution") == "Cancel" || Text(data, "Resolution") == "ConfirmRefund") &&
+                        Text(result as JObject, "Resolution") != "Invoice"))
                     {
                         string subject = (string)(result as JObject)?["Id"] ?? Text(data, "Id") ?? Text(data, "Username");
                         db.Audit(new JObject
@@ -166,6 +168,8 @@ namespace PharmacyServer.BLL
                 case CommandType.PRODUCT_SAVE: return "Giá: " + Text(data, "Price");
                 case CommandType.APPROVAL_DECIDE: return "Duyệt: " + Text(data, "Approved") + " | " + Text(data, "Note");
                 case CommandType.APPROVAL_CREATE: return Text(data, "Kind") + " | SL: " + Text(data, "Quantity");
+                case CommandType.SHIFT_CLOSE: return Text(data, "Reason");
+                case CommandType.SALE_RESOLVE: return Text(data, "Resolution") + " | " + Text(data, "Note");
                 case CommandType.USER_SAVE: return Text(data, "Role") + " | " + Text(data, "Status");
                 default: return null;
             }
@@ -193,7 +197,7 @@ namespace PharmacyServer.BLL
             {
                 case CommandType.USERS: case CommandType.AUDIT: case CommandType.PRODUCTS: case CommandType.LOTS:
                 case CommandType.CUSTOMERS: case CommandType.CUSTOMER_HISTORY: case CommandType.SUPPLIERS: case CommandType.VOUCHERS: case CommandType.RULES:
-                case CommandType.SHIFT: case CommandType.QUOTE: case CommandType.INVOICES: case CommandType.INVOICE:
+                case CommandType.SHIFT: case CommandType.SHIFTS: case CommandType.QUOTE: case CommandType.INVOICES: case CommandType.INVOICE:
                 case CommandType.APPROVALS: case CommandType.QUEUE: case CommandType.CHAT: case CommandType.ALERTS:
                 case CommandType.REPORT: case CommandType.NEAR_DATE: return true;
                 default: return false;
@@ -215,14 +219,14 @@ namespace PharmacyServer.BLL
                     Permit(session, "Admin", "Pharmacist");
                     string phone = Required(data, "Customer", 16);
                     Find("customer", phone);
-                    return Rows(db.All("invoice").Where(x => Text(x, "Customer") == phone)
-                        .OrderByDescending(x => Text(x, "At")).Take(500).Select(InvoiceSummary));
+                    return Rows(db.Invoices(null, null, null, phone, null, limit: 500).Select(InvoiceSummary));
                 case CommandType.SUPPLIERS: Permit(session, "Admin", "Warehouse"); return Rows(db.All("supplier"));
                 case CommandType.VOUCHERS: Permit(session, "Admin"); return Rows(db.All("voucher"));
                 case CommandType.RULES: Permit(session, "Admin"); return Rows(db.All("interaction"));
                 case CommandType.SHIFT: Permit(session, "Pharmacist"); return ShiftView(session);
+                case CommandType.SHIFTS: Permit(session, "Admin"); return ListShifts();
                 case CommandType.QUOTE: Permit(session, "Pharmacist"); return Quote(session, data, false);
-                case CommandType.INVOICES: Permit(session, "Admin", "Pharmacist"); return Rows(Invoices(session, data, false).OrderByDescending(x => Text(x, "At")).Take(500).Select(InvoiceSummary));
+                case CommandType.INVOICES: Permit(session, "Admin", "Pharmacist"); return Rows(Invoices(session, data, false).Select(InvoiceSummary));
                 case CommandType.INVOICE: Permit(session, "Admin", "Pharmacist"); return Invoice(session, Required(data, "Id"));
                 case CommandType.APPROVALS:
                     return Rows(db.All("approval").Where(x => session.Role == "Admin" ||
@@ -256,15 +260,17 @@ namespace PharmacyServer.BLL
                 case CommandType.RULE_SAVE: Permit(session, "Admin"); return SaveRule(data);
                 case CommandType.CLEARANCE_SAVE: Permit(session, "Admin"); return SaveClearance(data);
                 case CommandType.SHIFT_OPEN: Permit(session, "Pharmacist"); return OpenShift(session, data);
-                case CommandType.SHIFT_CLOSE: Permit(session, "Pharmacist"); return CloseShift(session, data);
+                case CommandType.SHIFT_CLOSE: Permit(session, "Pharmacist", "Admin"); return CloseShift(session, data);
+                case CommandType.SALE_RESOLVE: Permit(session, "Pharmacist"); return ResolveSale(session, data);
                 case CommandType.SALE:
                     Permit(session, "Pharmacist");
                     long confirmedTotal = Number(data, "Total");
                     string recordedMethod = Required(data, "Payment", 20);
-                    Require(recordedMethod == "Cash" || recordedMethod == "Transfer"|| recordedMethod == "Card", "Hình thức thanh toán không hợp lệ.");
+                    Require(recordedMethod == "Cash" || recordedMethod == "Transfer" || recordedMethod == "Card", "Hình thức thanh toán không hợp lệ.");
                     long paid = Number(data, "Paid");
                     Require(paid >= confirmedTotal, "Số tiền khách đưa chưa đủ.");
-                    return FinalizeSale(session, data, confirmedTotal, recordedMethod);
+                    Require(recordedMethod == "Cash" || paid == confirmedTotal, "Số tiền thẻ hoặc chuyển khoản phải bằng tổng hóa đơn.");
+                    return FinalizeSale(session, data, confirmedTotal, recordedMethod, paid);
                 case CommandType.APPROVAL_CREATE: return CreateStockRequest(session, data);
                 case CommandType.APPROVAL_DECIDE: return Decide(session, data);
                 case CommandType.VOID_REQUEST: Permit(session, "Pharmacist", "Admin"); return RequestVoid(session, data);

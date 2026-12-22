@@ -158,11 +158,25 @@ namespace PharmacyClient.GUI
             if (kind == "Receipt") fields.Add(F("Expiry", "Hạn (yyyy-MM-dd)", PharmacyTime.BusinessDay));
             if (kind == "Receipt" || kind == "Return") fields.Add(F("Supplier", "Mã nhà cung cấp"));
             if (kind == "Restock") fields.Add(F("Counter", "Tên quầy", rememberedCounter));
-            if (kind != "Restock") fields.Add(kind == "Split" ? F("Unit", "Tách từ", "Hop", "Hop", "Vi") : F("Unit", "Đơn vị", "Vien", "Vien", "Vi", "Hop"));
-            fields.Add(F("Quantity", kind == "Count" ? "Số lượng kiểm đếm" : "Số lượng", "1"));
+            if (kind == "Count")
+            {
+                fields.AddRange(new[] { F("Boxes", "Hộp nguyên kiểm đếm", "0"), F("Blisters", "Vỉ nguyên kiểm đếm", "0"),
+                    F("Loose", "Viên lẻ kiểm đếm", "0") });
+            }
+            else
+            {
+                if (kind != "Restock") fields.Add(kind == "Split" ? F("Unit", "Tách từ", "Hop", "Hop", "Vi") : F("Unit", "Đơn vị", "Vien", "Vien", "Vi", "Hop"));
+                fields.Add(F("Quantity", "Số lượng", "1"));
+            }
             fields.Add(F("Note", "Ghi chú"));
             var defaults = original == null ? null : (JObject)original.DeepClone();
-            if (kind != "Count") defaults?.Remove("Quantity");
+            defaults?.Remove("Quantity");
+            if (kind == "Count" && defaults != null)
+            {
+                defaults.Remove("Boxes");
+                defaults.Remove("Blisters");
+                defaults.Remove("Loose");
+            }
             var row = Edit("Lập phiếu • " + KindName(kind), defaults, fields.ToArray());
             if (row == null) return;
             row["Kind"] = kind;
@@ -176,7 +190,7 @@ namespace PharmacyClient.GUI
             {
                 case "Receipt": return "Nhập kho"; case "Return": return "Trả NCC"; case "Dispose": return "Hủy lô";
                 case "Count": return "Kiểm kê"; case "Split": return "Tách lẻ"; case "Restock": return "Tiếp thuốc";
-                case "Void": return "Hủy hóa đơn"; case "Rx": return "Đơn thuốc Rx"; default: return kind;
+                case "Void": return "Hủy hóa đơn"; case "SaleReturn": return "Nhận thuốc trả"; case "Rx": return "Đơn thuốc Rx"; default: return kind;
             }
         }
 
@@ -187,9 +201,20 @@ namespace PharmacyClient.GUI
             async Task Decide(bool approve)
             {
                 var row = Need(grid);
-                var data = Edit((approve ? "Duyệt " : "Từ chối ") + KindName(Get(row, "Kind")), null, F("Note", "Phản hồi"));
+                bool refund = approve && Get(row, "Kind") == "Void" && Value(row, "Total") > 0;
+                var fields = new System.Collections.Generic.List<Field> { F("Note", "Phản hồi") };
+                if (approve && Get(row, "Kind") == "SaleReturn" && (bool?)row["Restockable"] == true)
+                    fields.Add(Bool("StockConfirmed", "Đã kiểm tra thuốc đủ điều kiện nhập lại", false));
+                if (refund)
+                {
+                    fields.Add(Bool("RefundConfirmed", "Đã hoàn " + Money(Value(row, "Total")), false));
+                    if (Get(row, "Payment") == "Cash") fields.Add(F("RefundCounter", "Quầy đang mở ca hoàn tiền"));
+                }
+                var data = Edit((approve ? "Duyệt " : "Từ chối ") + KindName(Get(row, "Kind")), null, fields.ToArray());
                 if (data == null) return;
-                await Api(CommandType.APPROVAL_DECIDE, new { Id = Get(row, "Id"), Approved = approve, Note = Get(data, "Note") });
+                data["Id"] = Get(row, "Id");
+                data["Approved"] = approve;
+                await Api(CommandType.APPROVAL_DECIDE, data);
                 await refresh();
             }
             bar.Controls.Add(ActionButton("Chi tiết phiếu", async () => await ApprovalDetails(Need(grid))));

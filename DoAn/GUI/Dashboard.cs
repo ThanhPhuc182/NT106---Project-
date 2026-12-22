@@ -1,4 +1,4 @@
-﻿using Newtonsoft.Json.Linq;
+using Newtonsoft.Json.Linq;
 using PharmacyUi;
 using SharedModels;
 using System;
@@ -16,8 +16,8 @@ namespace PharmacyClient.GUI
         private readonly SocketClient socket = NetworkClient.Instance.Connection;
         private readonly UserDTO user;
         private readonly FlowLayoutPanel menu;
-        private readonly Panel main = new Panel { Dock = DockStyle.Fill, Padding = new Padding(24, 8, 24, 18) };
-        private readonly Label heading = Theme.Label("", 26, true);
+        private readonly Panel main = new Panel { Dock = DockStyle.Fill, Padding = new Padding(24, 12, 24, 10) };
+        private readonly Label heading = Theme.Label("", 23, true);
         private readonly Label status = Theme.Label("");
         private readonly Timer refreshTimer = new Timer { Interval = 550 };
         private Func<Task> refresh;
@@ -29,16 +29,17 @@ namespace PharmacyClient.GUI
             this.user = user;
             Theme.Window(this, "Pharmacy • " + RoleName(user.Role), 1330, 810);
             MinimumSize = new Size(1100, 700);
+            KeyPreview = true;
             var layout = new TableLayoutPanel { ColumnCount = 2, RowCount = 1, Dock = DockStyle.Fill };
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 229));
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 222));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             var sidebar = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 4, ColumnCount = 1,
-                BackColor = Theme.Deep, Padding = new Padding(16, 18, 10, 11) };
-            sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, 63));
-            sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, 62));
+                BackColor = Theme.Deep, Padding = new Padding(14, 16, 10, 10) };
+            sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, 55));
+            sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, 52));
             sidebar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
-            var brand = Theme.Label("✚  Pharmacy", 19, true);
+            var brand = Theme.Label("✚  Nhà thuốc", 18, true);
             brand.ForeColor = Theme.Mint;
             var identity = Theme.Label(RoleName(user.Role) + "\n" + user.Username, 11, true);
             identity.ForeColor = Color.White;
@@ -47,15 +48,35 @@ namespace PharmacyClient.GUI
             menu = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown,
                 WrapContents = false, AutoScroll = true, BackColor = Theme.Deep };
             sidebar.Controls.Add(menu, 0, 2);
-            sidebar.Controls.Add(Theme.Button("Đăng xuất", (s, e) => Close()), 0, 3);
+            var logout = Theme.Button("Đăng xuất", (s, e) => Close());
+            logout.Dock = DockStyle.Fill;
+            logout.FlatAppearance.BorderColor = Color.FromArgb(70, 109, 106);
+            logout.BackColor = Theme.Deep;
+            logout.ForeColor = Color.White;
+            logout.FlatAppearance.MouseOverBackColor = Theme.Teal;
+            sidebar.Controls.Add(logout, 0, 3);
 
             var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
             body.RowStyles.Add(new RowStyle(SizeType.Absolute, 73));
             body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            body.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
-            heading.Margin = new Padding(24, 15, 10, 2);
-            status.Margin = new Padding(24, 0, 8, 0);
-            body.Controls.Add(heading, 0, 0);
+            body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            var header = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1,
+                BackColor = Color.White, Padding = new Padding(23, 0, 24, 0) };
+            header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            heading.Anchor = AnchorStyles.Left;
+            heading.Margin = new Padding(0);
+            var connected = new AntdUI.Tag { Text = "Đã kết nối", BackColor = Color.FromArgb(224, 246, 239),
+                ForeColor = Theme.Teal, Radius = 8, BorderWidth = 0, Size = new Size(114, 32),
+                Anchor = AnchorStyles.Right, AccessibleName = "Trạng thái kết nối" };
+            header.Controls.Add(heading, 0, 0);
+            header.Controls.Add(connected, 1, 0);
+            status.Dock = DockStyle.Top;
+            status.Padding = new Padding(10, 6, 10, 6);
+            status.Margin = new Padding(24, 0, 24, 8);
+            status.Visible = false;
+            status.SizeChanged += (s, e) => status.MaximumSize = new Size(Math.Max(100, body.ClientSize.Width - 48), 0);
+            body.Controls.Add(header, 0, 0);
             body.Controls.Add(main, 0, 1);
             body.Controls.Add(status, 0, 2);
             layout.Controls.Add(sidebar, 0, 0);
@@ -67,6 +88,7 @@ namespace PharmacyClient.GUI
                 case "Admin":
                     Nav("Tổng quan", () => Overview(false));
                     Nav("Nhân viên", Users);
+                    Nav("Quản lý ca", ManageShifts);
                     Nav("Danh mục thuốc", Catalog);
                     Nav("Phê duyệt", Approvals);
                     Nav("Khuyến mãi", Promotions);
@@ -125,11 +147,15 @@ namespace PharmacyClient.GUI
         {
             var button = Theme.Button(name);
             button.AutoSize = false;
-            button.Width = 174;
+            button.Width = 176;
             button.Height = 36;
-            button.Margin = new Padding(0, 0, 3, 3);
+            button.Margin = new Padding(0, 0, 3, 2);
             button.TextAlign = ContentAlignment.MiddleLeft;
             button.BackColor = Theme.Deep;
+            button.ForeColor = Color.FromArgb(224, 237, 237);
+            button.FlatAppearance.BorderSize = 0;
+            button.FlatAppearance.MouseOverBackColor = Color.FromArgb(34, 72, 70);
+            button.FlatAppearance.MouseDownBackColor = Theme.Teal;
             button.Click += async (s, e) =>
             {
                 if (busy) return;
@@ -138,6 +164,7 @@ namespace PharmacyClient.GUI
                 button.BackColor = Theme.Teal;
                 button.ForeColor = Color.White;
                 heading.Text = name;
+                Say("");
                 refresh = null;
                 activePush.Clear();
                 dirty = false;
@@ -204,11 +231,14 @@ namespace PharmacyClient.GUI
         private void Say(string text, bool error = false)
         {
             if (IsDisposed) return;
-            status.ForeColor = error ? Theme.Danger : Theme.Ink;
+            status.ForeColor = error ? Theme.Danger : Theme.Deep;
+            status.BackColor = error ? Color.FromArgb(253, 235, 239) : Color.FromArgb(229, 244, 241);
             status.Text = text;
+            status.Visible = !string.IsNullOrWhiteSpace(text);
         }
 
-        private Button ActionButton(string text, Func<Task> handler) => Theme.Button(text, async (s, e) => await Run(handler));
+        private Button ActionButton(string text, Func<Task> handler, bool primary = false) =>
+            Theme.Button(text, async (s, e) => await Run(handler), primary);
         private async Task<Packet> Send(CommandType command, object data = null, byte[] file = null)
         {
             var packet = await socket.RequestAsync(command, data, file);
@@ -223,7 +253,7 @@ namespace PharmacyClient.GUI
 
         private TableLayoutPanel Page()
         {
-            var page = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 1 };
+            var page = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 1, Margin = Padding.Empty };
             page.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             main.Controls.Add(page);
             return page;
@@ -240,16 +270,48 @@ namespace PharmacyClient.GUI
         private DataGridView List(TableLayoutPanel page, FlowLayoutPanel bar, params string[] fields)
         {
             bar.Controls.Add(ActionButton("Làm mới", async () => { if (refresh != null) await refresh(); }));
-            Row(page, bar);
+            var table = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Margin = Padding.Empty, BackColor = Color.Transparent };
+            table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            Row(table, bar);
             var grid = Grid(fields);
-            Row(page, grid, SizeType.Percent, 100);
+            Row(table, grid, SizeType.Percent, 100);
+            var surface = ClientTheme.Card(new Padding(10, 6, 10, 10), new Padding(0, 3, 0, 0));
+            surface.Controls.Add(table);
+            Row(page, surface, SizeType.Percent, 100);
             return grid;
         }
 
         private static DataGridView Grid(params string[] fields)
         {
             var grid = Theme.Grid();
-            foreach (string field in fields) grid.Columns.Add(field, Header(field));
+            foreach (string field in fields)
+            {
+                var column = grid.Columns[grid.Columns.Add(field, Header(field))];
+                if (new[] { "Price", "Total", "Amount", "Revenue", "Expected", "Actual", "Difference", "CashRefunds", "Quantity", "Stock" }.Contains(field))
+                {
+                    column.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleRight;
+                    column.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleRight;
+                }
+                if (field == "Name") column.FillWeight = 150;
+            }
+            grid.CellFormatting += (s, e) =>
+            {
+                if (grid.Columns[e.ColumnIndex].Name != "Status") return;
+                var row = grid.Rows[e.RowIndex].Tag as JObject;
+                switch (Get(row, "Status"))
+                {
+                    case "Paid": case "Approved": case "Active": case "Called":
+                        e.CellStyle.ForeColor = Theme.Teal;
+                        break;
+                    case "Voided": case "Rejected": case "Disabled":
+                        e.CellStyle.ForeColor = Theme.Danger;
+                        break;
+                    case "Pending": case "Preparing":
+                        e.CellStyle.ForeColor = Color.FromArgb(132, 82, 12);
+                        break;
+                }
+            };
+            Theme.EmptyGrid(grid, "Chưa có dữ liệu");
             return grid;
         }
 
@@ -262,7 +324,7 @@ namespace PharmacyClient.GUI
                 case "Stock": return "Tồn (viên)"; case "Ingredients": return "Hoạt chất"; case "Barcode": return "Mã vạch";
                 case "Product": return "Thuốc"; case "Batch": return "Số lô"; case "Expiry": return "Hạn dùng";
                 case "Quantity": return "Số lượng"; case "Supplier": return "Nhà cung cấp"; case "Customer": return "SĐT khách";
-                case "Counter": return "Quầy"; case "Owner": return "Nhân viên"; case "Total": return "Tổng tiền";
+                case "Packages": return "Quy cách"; case "Counter": return "Quầy"; case "Owner": return "Nhân viên"; case "Total": return "Tổng tiền";
                 case "At": return "Thời điểm"; case "Day": return "Ngày"; case "Limit": return "Giới hạn";
                 case "Used": return "Đã dùng"; case "Active": return "Hiệu lực"; case "Points": return "Điểm"; case "Boxes": return "Hộp nguyên"; case "Blisters": return "Vỉ nguyên"; case "Loose": return "Viên lẻ";
                 case "Allergies": return "Dị ứng"; case "Payment": return "Thanh toán"; case "Type": return "Loại";
@@ -274,7 +336,10 @@ namespace PharmacyClient.GUI
                 case "Percent": return "% Giảm"; case "DecisionNote": return "Phản hồi"; case "Action": return "Thao tác";
                 case "Subject": return "Đối tượng"; case "User": return "Nhân viên";
                 case "LastSplit": return "Lần tách gần nhất"; case "MinStock": return "Tồn tối thiểu"; case "Rx": return "Kê đơn";
-                case "Endpoint": return "IP / cổng"; case "Display": return "Chế độ"; default: return field;
+                case "Endpoint": return "IP / cổng"; case "Display": return "Chế độ";
+                case "Expected": return "Quỹ dự kiến"; case "Actual": return "Quỹ thực tế"; case "Difference": return "Chênh lệch";
+                case "CashRefunds": return "Hoàn tiền mặt"; case "ClosedBy": return "Người đóng";
+                case "CloseReason": return "Lý do đóng"; case "RefundAmount": return "Tiền hoàn"; default: return field;
             }
         }
 
@@ -323,6 +388,8 @@ namespace PharmacyClient.GUI
                 case "Cash": return "Tiền mặt"; case "Transfer": return "Chuyển khoản";
                 case "Admin": case "Warehouse": case "Pharmacist": return RoleName(value);
                 case "Active": return "Hoạt động"; case "Disabled": return "Đã khóa"; case "Pending": return "Chờ duyệt";
+                case "Paid": return "Đã thanh toán"; case "Voided": return "Đã hủy";
+                case "Open": return "Đang mở"; case "Closed": return "Đã đóng";
                 case "true": return "Có"; case "false": return "Không";
                 default: return value;
             }

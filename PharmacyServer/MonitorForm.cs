@@ -18,7 +18,7 @@ namespace PharmacyServer
         private readonly DataGridView online = Theme.Grid();
         private readonly ListBox log = new ListBox { Dock = DockStyle.Fill, BackColor = Theme.Deep, ForeColor = Color.White, BorderStyle = BorderStyle.None };
         private readonly Timer refresh = new Timer { Interval = 800 };
-        private readonly Button start = Theme.Button("Bật Server");
+        private readonly Button start = Theme.Button("Bật Server", primary: true);
         private readonly Button stop = Theme.Button("Dừng Server");
         private bool busy;
 

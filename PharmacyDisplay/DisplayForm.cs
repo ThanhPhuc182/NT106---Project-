@@ -43,7 +43,7 @@ namespace PharmacyDisplay
             mode.Items.AddRange(new[] { "Gọi số", "Giỏ hàng" });
             mode.SelectedIndex = 0;
             mode.SelectedIndexChanged += (s, e) => counter.Enabled = mode.SelectedIndex == 1;
-            connect = Theme.Button("Kết nối", async (s, e) => await Connect());
+            connect = Theme.Button("Kết nối", async (s, e) => await Connect(), primary: true);
             controls.Controls.AddRange(new Control[] { Theme.Label("Server"), host, port, tls, mode, counter, connect,
                 Theme.Button("Toàn màn hình · F11", (s, e) => ToggleFullScreen()) });
 
@@ -57,6 +57,15 @@ namespace PharmacyDisplay
             list.RowTemplate.Height = 56;
             list.Font = new Font("Segoe UI", 16F);
             list.ColumnHeadersHeight = 43;
+            list.ColumnHeadersDefaultCellStyle.BackColor = Theme.Deep;
+            list.ColumnHeadersDefaultCellStyle.ForeColor = Color.White;
+            list.ColumnHeadersDefaultCellStyle.SelectionBackColor = Theme.Deep;
+            list.ColumnHeadersDefaultCellStyle.SelectionForeColor = Color.White;
+            list.ColumnHeadersDefaultCellStyle.Font = list.Font;
+            Theme.EmptyGrid(list, "Đang chờ dữ liệu từ quầy");
+            title.ForeColor = Theme.Deep;
+            total.ForeColor = Theme.Teal;
+            state.ForeColor = Theme.Muted;
             paymentInfo.Visible = false;
             layout.Controls.Add(controls, 0, 0);
             layout.Controls.Add(title, 0, 1);
@@ -119,7 +128,7 @@ namespace PharmacyDisplay
                 var packet = await socket.RequestAsync(CommandType.SUBSCRIBE, new { Mode = subscribedMode, Counter = subscribedCounter });
                 if (!packet.Success) throw new InvalidOperationException(packet.Message);
                 subscribed = true;
-                title.Text = subscribedMode == "Cart" ? "Giỏ hàng • " + subscribedCounter : "Mời nhận thuốc";
+                title.Text = subscribedMode == "Cart" ? "Giỏ hàng · " + subscribedCounter : "Bảng gọi số";
                 state.Text = "Đã kết nối";
                 dirty = true;
             }
@@ -176,7 +185,12 @@ namespace PharmacyDisplay
         {
             list.Columns.Clear();
             foreach (string name in cart ? new[] { "Thuốc", "SL (viên)", "Thành tiền" } : new[] { "Số thứ tự", "Trạng thái", "Quầy nhận" }) list.Columns.Add(name, name);
-            if (cart) list.Columns[0].FillWeight = 190;
+            if (cart)
+            {
+                list.Columns[0].FillWeight = 190;
+                list.Columns[1].DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleRight;
+                list.Columns[2].DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleRight;
+            }
             list.ClearSelection();
             total.Visible = cart;
             paymentInfo.Visible = false;
@@ -212,15 +226,8 @@ namespace PharmacyDisplay
                     if (status == "Paid")
                     {
                         total.Text = "ĐÃ THANH TOÁN • " + FormatMoney(totalValue);
-                        paymentInfo.Text = $"Hình thức: {methodText}  |  Khách đưa: {FormatMoney(paid)}  |  Tiền thối: {FormatMoney(change)}  —  Cảm ơn quý khách!";
-                        paymentInfo.ForeColor = Color.SeaGreen;
-                        paymentInfo.Visible = true;
-                    }
-                    else if (!string.IsNullOrEmpty(methodText) && paid > 0)
-                    {
-                        total.Text = "Tổng tiền " + FormatMoney(totalValue);
-                        paymentInfo.Text = $"Hình thức: {methodText}  |  Khách đưa: {FormatMoney(paid)}  |  Tiền thối: {FormatMoney(change)}";
-                        paymentInfo.ForeColor = title.ForeColor;
+                        paymentInfo.Text = $"{methodText} · Đã thu {FormatMoney(paid)} · Tiền thối {FormatMoney(change)}";
+                        paymentInfo.ForeColor = Theme.Teal;
                         paymentInfo.Visible = true;
                     }
                     else

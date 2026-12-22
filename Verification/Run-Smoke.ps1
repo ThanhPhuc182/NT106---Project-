@@ -17,6 +17,7 @@ try {
         'SharedModels\bin\Debug\Newtonsoft.Json.dll',
         'PharmacyServer\bin\Debug\Pharmacy.Server.exe',
         'DoAn\bin\Debug\Pharmacy.Client.exe',
+        'DoAn\bin\Debug\AntdUI.dll',
         'DoAn\bin\Debug\PdfSharp.dll',
         'PharmacyDisplay\bin\Debug\Pharmacy.Display.exe'
     )

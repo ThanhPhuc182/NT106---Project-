@@ -166,7 +166,7 @@ namespace PharmacyServer
                         lock (identity)
                         {
                             if (session.Role != "Guest") throw new DomainException("Phiên đã được sử dụng.");
-                            var user = service.Login(data);
+                            var user = service.Login(data, session.Address);
                             if (sessions.Values.Any(s => s != session && string.Equals(s.Username, user.Username, StringComparison.OrdinalIgnoreCase)))
                                 throw new DomainException("Tài khoản đang đăng nhập ở máy khác.");
                             session.Username = user.Username;
@@ -205,8 +205,15 @@ namespace PharmacyServer
                         {
                             try
                             {
-                                var snapshot = service.DisplayCart(cart.Session, cart.Payload, out var currentCounter);
-                                if (string.Equals(session.Counter, currentCounter, StringComparison.OrdinalIgnoreCase)) result = snapshot;
+                                if (cart.ReceiptUntil.HasValue)
+                                {
+                                    if (cart.ReceiptUntil.Value > DateTimeOffset.UtcNow) result = cart.Payload;
+                                }
+                                else
+                                {
+                                    var snapshot = service.DisplayCart(cart.Session, cart.Payload, out var currentCounter);
+                                    if (string.Equals(session.Counter, currentCounter, StringComparison.OrdinalIgnoreCase)) result = snapshot;
+                                }
                             }
                             catch (DomainException) { }
                         }
@@ -220,9 +227,19 @@ namespace PharmacyServer
                 response.Success = command != CommandType.VERIFY_OTP || (bool)result;
                 response.Message = command == CommandType.REGISTER ? "Đã gửi đăng ký. Quản lý cần kích hoạt tài khoản." :
                     response.Success ? "Thành công." : "Mã OTP không hợp lệ hoặc đã hết hạn.";
-                response.Data = result?.ToString(Formatting.None);
+                if (result is JObject invoice && command == CommandType.SALE)
+                {
+                    var summary = (JObject)invoice.DeepClone();
+                    summary.Remove("DisplayReceipt");
+                    response.Data = summary.ToString(Formatting.None);
+                }
+                else response.Data = result?.ToString(Formatting.None);
             }
-            catch (DomainException ex) { response.Message = ex.Message; }
+            catch (DomainException ex)
+            {
+                response.Message = ex.Message;
+                response.Rejected = command == CommandType.SALE && session.Role == "Pharmacist";
+            }
             catch (Exception ex) when (ex is JsonException || ex is FormatException || ex is ArgumentException || ex is OverflowException)
             { response.Message = "Dữ liệu gửi lên không hợp lệ."; }
             catch (Exception ex)
@@ -253,6 +270,20 @@ namespace PharmacyServer
                         .Select(s => DisconnectAsync(s, "Tài khoản đã thay đổi. Vui lòng đăng nhập lại."))).ConfigureAwait(false);
                     break;
                 case CommandType.SALE:
+                    // Only the first successful commit supplies a snapshot.
+                    if (!(result["DisplayReceipt"] is JObject receipt)) break;
+                    string saleCounter = (string)result["Counter"];
+                    if ((bool?)data["Mirror"] == true && !string.IsNullOrEmpty(saleCounter))
+                    {
+                        var subscription = new CartSubscription(session, receipt, DateTimeOffset.UtcNow.AddSeconds(5));
+                        displays[saleCounter] = subscription;
+                        _ = ExpireReceiptAsync(saleCounter, subscription);
+                    }
+                    else if (!string.IsNullOrEmpty(saleCounter)) displays.TryRemove(saleCounter, out _);
+                    await PushAsync("INVOICES_CHANGED", s => s.Role == "Admin" || s.Role == "Pharmacist").ConfigureAwait(false);
+                    await PushAsync("STOCK_CHANGED", IsStaff).ConfigureAwait(false);
+                    await NotifyCounterAsync(null).ConfigureAwait(false);
+                    break;
                 case CommandType.SHIFT_CLOSE:
                     string shiftCounter = (string)result["Counter"];
                     if (!string.IsNullOrEmpty(shiftCounter))
@@ -261,11 +292,6 @@ namespace PharmacyServer
                         await NotifyCounterAsync(shiftCounter).ConfigureAwait(false);
                     }
                     await PushAsync("INVOICES_CHANGED", s => s.Role == "Admin" || s.Role == "Pharmacist").ConfigureAwait(false);
-                    if (command == CommandType.SALE)
-                    {
-                        await PushAsync("STOCK_CHANGED", IsStaff).ConfigureAwait(false);
-                        await NotifyCounterAsync(null).ConfigureAwait(false);
-                    }
                     break;
                 case CommandType.PRODUCT_SAVE: case CommandType.VOUCHER_SAVE: case CommandType.CLEARANCE_SAVE:
                 case CommandType.APPROVAL_DECIDE: case CommandType.RULE_SAVE: case CommandType.CUSTOMER_SAVE:
@@ -292,6 +318,14 @@ namespace PharmacyServer
                         string.Equals(s.Username, to, StringComparison.OrdinalIgnoreCase) || "@" + s.Role == to)).ConfigureAwait(false);
                     break;
             }
+        }
+
+        private async Task ExpireReceiptAsync(string counter, CartSubscription receipt)
+        {
+            await Task.Delay(5000).ConfigureAwait(false);
+            var entry = new System.Collections.Generic.KeyValuePair<string, CartSubscription>(counter, receipt);
+            if (((System.Collections.Generic.ICollection<System.Collections.Generic.KeyValuePair<string, CartSubscription>>)displays).Remove(entry))
+                await NotifyCounterAsync(counter).ConfigureAwait(false);
         }
 
         private Task NotifyCounterAsync(string counter) =>
@@ -367,7 +401,9 @@ namespace PharmacyServer
         {
             public readonly ClientSession Session;
             public readonly JObject Payload;
-            public CartSubscription(ClientSession session, JObject payload) { Session = session; Payload = payload; }
+            public readonly DateTimeOffset? ReceiptUntil;
+            public CartSubscription(ClientSession session, JObject payload, DateTimeOffset? receiptUntil = null)
+            { Session = session; Payload = payload; ReceiptUntil = receiptUntil; }
         }
     }
 }

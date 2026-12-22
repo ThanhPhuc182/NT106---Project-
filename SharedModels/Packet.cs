@@ -11,7 +11,7 @@ namespace SharedModels
         RULES, RULE_SAVE, SHIFT, SHIFT_OPEN, SHIFT_CLOSE, QUOTE, SALE, INVOICES,
         INVOICE, VOID_REQUEST, APPROVALS, APPROVAL_CREATE, APPROVAL_DECIDE,
         RX_SUBMIT, FILE, QUEUE, QUEUE_ADD, QUEUE_NEXT, SUBSCRIBE, DISPLAY,
-        DISPLAY_GET, CHAT, CHAT_SEND, ALERTS, REPORT, NEAR_DATE, CLEARANCE_SAVE
+        DISPLAY_GET, CHAT, CHAT_SEND, ALERTS, REPORT, NEAR_DATE, CLEARANCE_SAVE, SHIFTS, SALE_RESOLVE
     }
 
     public class RequestPacket
@@ -25,6 +25,7 @@ namespace SharedModels
     public class ResponsePacket : RequestPacket
     {
         public bool Success { get; set; }
+        public bool Rejected { get; set; }
         public string Message { get; set; }
     }
 
