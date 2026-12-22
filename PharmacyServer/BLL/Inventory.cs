@@ -143,6 +143,11 @@ namespace PharmacyServer.BLL
         private JObject CreateStockRequest(ClientSession session, JObject data)
         {
             string kind = Required(data, "Kind");
+            if (kind == "SaleReturn")
+            {
+                Permit(session, "Admin", "Pharmacist");
+                return RequestSaleReturn(session, data);
+            }
             if (kind == "Restock") Permit(session, "Pharmacist");
             else Permit(session, "Warehouse", "Admin");
             Require(new[] { "Receipt", "Dispose", "Return", "Count", "Split", "Restock" }.Contains(kind), "Loại phiếu không hợp lệ.");
@@ -176,7 +181,15 @@ namespace PharmacyServer.BLL
                 else
                 {
                     Require(existing != null, "Không tìm thấy lô.");
-                    if (kind == "Count") request["Snapshot"] = Long(existing, "Quantity");
+                    if (kind == "Count") request["SnapshotRevision"] = Long(existing, "Revision");
+                }
+                if (kind == "Count" && data["Boxes"] != null)
+                {
+                    var packages = ReadPackages(data);
+                    request["CountedPackages"] = packages;
+                    request["Quantity"] = PackageQuantity(packages, drug);
+                    SaveApproval(request);
+                    return ApprovalSummary(request);
                 }
                 long entered = Count(data, "Quantity", kind == "Count" ? 0 : 1);
                 string unit = Text(data, "Unit") ?? "Vien";
@@ -223,9 +236,11 @@ namespace PharmacyServer.BLL
                         TakePackages(lot, quantity, product);
                         break;
                     case "Count":
-                        Require(current == Long(req, "Snapshot"), "Tồn kho đã thay đổi. Hãy kiểm kê và lập phiếu mới.");
+                        Require(req["SnapshotRevision"] != null && Long(lot, "Revision") == Long(req, "SnapshotRevision"),
+                            "Tồn kho đã thay đổi hoặc phiếu dùng mẫu cũ. Hãy lập phiếu kiểm kê mới.");
                         lot["Quantity"] = lot["Boxes"] = lot["Blisters"] = lot["Loose"] = 0;
-                        AddPackages(lot, Text(req, "Unit") ?? "Vien", Text(req, "Unit") == null ? quantity : Long(req, "Entered"), product);
+                        if (req["CountedPackages"] is JObject counted) AddPackageCounts(lot, counted, product);
+                        else AddPackages(lot, Text(req, "Unit") ?? "Vien", Text(req, "Unit") == null ? quantity : Long(req, "Entered"), product);
                         break;
                     case "Split":
                         Require(Usable(lot) && current >= quantity, "Lô không đủ số lượng đủ hạn để tách.");
@@ -248,7 +263,63 @@ namespace PharmacyServer.BLL
                         break;
                 }
             }
-            db.Put("lot", id, lot);
+            SaveLot(lot);
+        }
+
+        private void SaveLot(JObject lot)
+        {
+            lot["Revision"] = checked(Long(lot, "Revision") + 1);
+            db.Put("lot", Text(lot, "Id"), lot);
+        }
+
+        private static JObject ReadPackages(JObject data) => new JObject
+        {
+            ["Boxes"] = Count(data, "Boxes"), ["Blisters"] = Count(data, "Blisters"), ["Loose"] = Count(data, "Loose")
+        };
+
+        private static long PackageQuantity(JObject counts, JObject product) =>
+            Long(counts, "Boxes") * UnitFactor(product, "Hop") +
+            Long(counts, "Blisters") * UnitFactor(product, "Vi") + Long(counts, "Loose");
+
+        private static void AddPackageCounts(JObject lot, JObject counts, JObject product)
+        {
+            AddPackages(lot, "Hop", Long(counts, "Boxes"), product);
+            AddPackages(lot, "Vi", Long(counts, "Blisters"), product);
+            AddPackages(lot, "Vien", Long(counts, "Loose"), product);
+        }
+
+        private static long PickSaleUnits(JObject lot, string unit, long requested, JObject product)
+        {
+            EnsurePackages(lot);
+            long boxes = Long(lot, "Boxes"), blisters = Long(lot, "Blisters"), loose = Long(lot, "Loose");
+            long perBox = Long(product, "BlistersPerBox"), perBlister = Long(product, "PillsPerBlister");
+            long picked;
+            if (unit == "Hop")
+            {
+                picked = Math.Min(requested, boxes);
+                boxes -= picked;
+            }
+            else if (unit == "Vi")
+            {
+                picked = Math.Min(requested, blisters + boxes * perBox);
+                long opened = (Math.Max(0, picked - blisters) + perBox - 1) / perBox;
+                boxes -= opened;
+                blisters += opened * perBox - picked;
+            }
+            else
+            {
+                picked = Math.Min(requested, Long(lot, "Quantity"));
+                long openBlisters = (Math.Max(0, picked - loose) + perBlister - 1) / perBlister;
+                long openBoxes = (Math.Max(0, openBlisters - blisters) + perBox - 1) / perBox;
+                boxes -= openBoxes;
+                blisters += openBoxes * perBox - openBlisters;
+                loose += openBlisters * perBlister - picked;
+            }
+            lot["Boxes"] = boxes;
+            lot["Blisters"] = blisters;
+            lot["Loose"] = loose;
+            lot["Quantity"] = Long(lot, "Quantity") - picked * UnitFactor(product, unit);
+            return picked;
         }
 
         private static long UnitFactor(JObject product, string unit)

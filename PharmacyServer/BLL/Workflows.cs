@@ -16,11 +16,18 @@ namespace PharmacyServer.BLL
 
         private void SaveApproval(JObject item) => db.Put("approval", Text(item, "Id"), item);
 
-        private static JObject ApprovalSummary(JObject item)
+        private JObject ApprovalSummary(JObject item)
         {
             var summary = (JObject)item.DeepClone();
             summary.Remove("Basket");
             summary.Remove("Snapshot");
+            summary.Remove("SnapshotRevision");
+            if (Text(item, "Kind") == "Void" && summary["Total"] == null)
+            {
+                var invoice = db.Get("invoice", Text(item, "Invoice"));
+                summary["Total"] = Long(invoice, "Total");
+                summary["Payment"] = Text(invoice, "Payment");
+            }
             return summary;
         }
 
@@ -36,7 +43,12 @@ namespace PharmacyServer.BLL
             {
                 switch (kind)
                 {
-                    case "Void": ApplyVoid(item); break;
+                    case "Void": ApplyVoid(session, item, data); break;
+                    case "SaleReturn":
+                        Require(!Flag(item, "Restockable") || Flag(data, "StockConfirmed"),
+                            "Xác nhận thuốc đủ điều kiện nhập lại.");
+                        ApplySaleReturn(item);
+                        break;
                     case "Rx": case "Restock": break;
                     default: ApplyStock(item); break;
                 }
@@ -139,14 +151,8 @@ namespace PharmacyServer.BLL
                 var shift = CurrentShift(session);
                 Require(shift != null, "Mở ca để ghép với màn hình khách.");
                 counter = Text(shift, "Counter");
-                if (Flag(data, "Clear"))
-                    return new JObject { ["Lines"] = new JArray(), ["Total"] = 0, ["Status"] = "Cart", ["Payment"] = "", ["Paid"] = 0, ["Change"] = 0 };
+                if (Flag(data, "Clear")) return new JObject { ["Lines"] = new JArray(), ["Total"] = 0 };
                 var quote = Quote(session, data, false);
-                long total = Long(quote, "Total");
-                string payment = Text(data, "Payment") ?? "";
-                long paid = string.IsNullOrEmpty(Text(data, "Paid")) ? 0 : Number(data, "Paid");
-                long change = paid > total ? paid - total : 0;
-                string status = Text(data, "Status") ?? "Cart";
                 var lines = quote["Lines"].OfType<JObject>().Select(x => new JObject
                 {
                     ["Name"] = Text(x, "Name"),
@@ -156,11 +162,8 @@ namespace PharmacyServer.BLL
                 return new JObject
                 {
                     ["Lines"] = Rows(lines),
-                    ["Total"] = total,
-                    ["Payment"] = payment,
-                    ["Paid"] = paid,
-                    ["Change"] = change,
-                    ["Status"] = status
+                    ["Total"] = Long(quote, "Total"),
+                    ["Status"] = "Cart"
                 };
             }
         }
